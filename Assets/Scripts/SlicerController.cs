@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 // Odświeża przekrój, gdy płaszczyzna albo obiekt się ruszy, i trzyma jeden obiekt sceny z jego podglądem.
@@ -9,7 +10,22 @@ public class SlicerController : MonoBehaviour
 
     public MeshFilter ObjectToSlice { get => _objectToSlice; set => _objectToSlice = value; }
     public Transform PlaneTransform => _planeTransform;
-    public float DisplayScale { get; set; } = 1f;
+    public float DisplayScale
+    {
+        get => _displayScale;
+        set
+        {
+            if (value == _displayScale) return;
+            _displayScale = value;
+            _scaleChanged = true;
+        }
+    }
+
+    public Section CurrentSection { get; private set; }
+    public event Action SectionChanged;
+
+    private float _displayScale = 1f;
+    private bool _scaleChanged;
 
     private GameObject _sliceObject;
     private Mesh _cachedMesh;
@@ -19,10 +35,11 @@ public class SlicerController : MonoBehaviour
     void Update()
     {
         if (ConsumeTransformChanges()) RebuildSlice();
+        else if (_scaleChanged) SectionChanged?.Invoke();
+        _scaleChanged = false;
         if (_sliceObject != null) _sliceObject.transform.localScale = Vector3.one * SliceObjectScale();
     }
 
-    // true, jeśli od ostatniego wywołania ruszyła się płaszczyzna albo obiekt.
     bool ConsumeTransformChanges()
     {
         var obj = _objectToSlice.transform;
@@ -31,12 +48,14 @@ public class SlicerController : MonoBehaviour
         return changed;
     }
 
-    float SliceObjectScale() => DisplayScale / _objectToSlice.transform.lossyScale.x;
+    public float SliceObjectScale() => DisplayScale / _objectToSlice.transform.lossyScale.x;
 
     void RebuildSlice()
     {
         DestroySliceObject();
-        _sliceObject = CreateSliceObject(SliceCurrentMesh(), _sliceMaterial);
+        CurrentSection = SliceCurrentMesh();
+        _sliceObject = CreateSliceObject(CurrentSection, _sliceMaterial);
+        SectionChanged?.Invoke();
     }
 
     Section SliceCurrentMesh()
