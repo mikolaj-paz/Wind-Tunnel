@@ -1,19 +1,19 @@
 using UnityEngine;
 
-public enum FieldView { Pressure }
-
+public enum FieldView { Pressure, Speed }
 public class SimulationController : MonoBehaviour
 {
     [SerializeField] private Material _tunnelMaterial;
     [SerializeField] private SlicerController _slicerController;
-    [SerializeField, Min(1)] private Vector2Int _simulationGridSize = new(256, 144);
+    [SerializeField, Min(1)] private Vector2Int _simulationGridSize = new(128, 72);
     [SerializeField, Min(0)] private int _marginInlet = 4;       // komórki poza ekranem z lewej
     [SerializeField, Min(0)] private int _marginOutlet = 24;     // z prawej (bufor wylotu)
     [SerializeField, Min(0)] private int _marginWall = 1;        // u góry i u dołu
     [SerializeField] private SimParams _simulationParams = new();
-    [SerializeField] private Vector2 _pressureRange = new(-2f, 1f); // zakres Cp
+    [SerializeField] private Vector2 _pressureRange = new(-2f, 2f); // zakres Cp
     [SerializeField] private bool _smoothing = false;
     [SerializeField, Tooltip("Środek gradientu = Cp 0, połówki rozciągane na zakres")] private Gradient _pressureColors = DivergingGradient();
+    [SerializeField] private FieldView _viewMode = FieldView.Pressure;
 
     private const float GridAspect = 16f / 9f;
     private const float TunnelHeight = 10f;
@@ -77,7 +77,7 @@ public class SimulationController : MonoBehaviour
     {
         if (_colorMap != null) Destroy(_colorMap);
         _colorMap = BakeGradient(_pressureColors, Mathf.InverseLerp(_pressureRange.x, _pressureRange.y, 0f));
-        _material.SetInteger("_View", (int)FieldView.Pressure);
+        _material.SetInteger("_View", (int)_viewMode);
         _material.SetTexture("_ColorMap", _colorMap);
         _material.SetVector("_Range", _pressureRange);
     }

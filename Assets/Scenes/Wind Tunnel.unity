@@ -170,9 +170,11 @@ MonoBehaviour:
   _marginOutlet: 24
   _marginWall: 1
   _simulationParams:
-    InflowSpeed: 1
+    InflowSpeed: 5
     Density: 1
-  _pressureRange: {x: -2, y: 1}
+    Viscosity: 0.0005
+    PressureIterations: 30
+  _pressureRange: {x: -2, y: 2}
   _smoothing: 0
   _pressureColors:
     serializedVersion: 2
@@ -204,6 +206,7 @@ MonoBehaviour:
     m_ColorSpace: 0
     m_NumColorKeys: 3
     m_NumAlphaKeys: 2
+  _viewMode: 0
 --- !u!1 &519420028
 GameObject:
   m_ObjectHideFlags: 0

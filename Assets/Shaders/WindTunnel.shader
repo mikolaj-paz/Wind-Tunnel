@@ -52,10 +52,12 @@ Shader "Wind Tunnel/Field"
                 o.uv = v.uv * _VisibleST.xy + _VisibleST.zw;
                 return o;
             }
-
             float ViewValue(float4 f)
             {
-                // 0: Pressure jako Cp. Kolejne widoki: switch (_View).
+                if (_View == 1)
+                {
+                    return length(f.rg);
+                }
                 return f.b / max(0.5 * _Density * _Inflow * _Inflow, 1e-6);
             }
 
