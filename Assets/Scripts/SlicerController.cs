@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 // Odświeża przekrój, gdy płaszczyzna albo obiekt się ruszy, i trzyma jeden obiekt sceny z jego podglądem.
@@ -10,14 +11,18 @@ public class SlicerController : MonoBehaviour
 
     public MeshFilter ObjectToSlice { get => _objectToSlice; set => _objectToSlice = value; }
     public Transform PlaneTransform => _planeTransform;
-    public float DisplayScale
+    public float DisplayScale { get => _displayScale; set => Set(ref _displayScale, value); }
+
+    public bool GroundMode { get => _groundMode; set => Set(ref _groundMode, value); }
+
+    public float GroundOffset { get => _groundOffset; set => Set(ref _groundOffset, value); }
+
+    public Vector2 GroundOffsetRange
     {
-        get => _displayScale;
-        set
+        get
         {
-            if (value == _displayScale) return;
-            _displayScale = value;
-            _scaleChanged = true;
+            var (bottom, top) = SectionAboveGround();
+            return new Vector2(_minGap - bottom, _tunnelHeight - _minGap - top) / DisplayScale;
         }
     }
 
@@ -25,7 +30,10 @@ public class SlicerController : MonoBehaviour
     public event Action SectionChanged;
 
     private float _displayScale = 1f;
-    private bool _scaleChanged;
+    private bool _groundMode = true;
+    private float _groundOffset;
+    private float _tunnelHeight, _minGap;
+    private bool _placementChanged;
 
     private GameObject _sliceObject;
     private Mesh _cachedMesh;
@@ -35,9 +43,37 @@ public class SlicerController : MonoBehaviour
     void Update()
     {
         if (ConsumeTransformChanges()) RebuildSlice();
-        else if (_scaleChanged) SectionChanged?.Invoke();
-        _scaleChanged = false;
-        if (_sliceObject != null) _sliceObject.transform.localScale = Vector3.one * SliceObjectScale();
+        else if (_placementChanged) SectionChanged?.Invoke();
+        _placementChanged = false;
+        if (_sliceObject != null)
+        {
+            _sliceObject.transform.position = Vector3.up * VerticalShift();
+            _sliceObject.transform.localScale = Vector3.one * SliceObjectScale();
+        }
+    }
+
+    void Set<T>(ref T field, T value)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        _placementChanged = true;
+    }
+
+    public void SetTunnel(float height, float minGap) => (_tunnelHeight, _minGap) = (height, minGap);
+
+    public float VerticalShift()
+    {
+        if (!_groundMode) return 0f;
+        var (bottom, top) = SectionAboveGround();
+        float lift = ModelFitter.KeepInTunnel(DisplayScale * _groundOffset, bottom, top, _tunnelHeight, _minGap);
+        return lift - _tunnelHeight / 2f - SliceObjectScale() * CurrentSection.GroundV;
+    }
+
+    (float bottom, float top) SectionAboveGround()
+    {
+        var s = CurrentSection;
+        float k = SliceObjectScale();
+        return (k * (s.MinV - s.GroundV), k * (s.MaxV - s.GroundV));
     }
 
     bool ConsumeTransformChanges()

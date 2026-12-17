@@ -6,6 +6,7 @@ public struct Section
 {
     public List<Vector2[]> Contours;
     public Vector3 Origin, AxisU, AxisV;
+    public float GroundV, MinV, MaxV;
 
     // up: kierunek "góry" obrazu przekroju (np. transform.up płaszczyzny); rzutowany na płaszczyznę.
     // center: środek geometrii, nie pivot - importowane modele mają pivot często daleko od bryły, a skala wyświetlania rośnie wokół Origin.

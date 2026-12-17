@@ -13,7 +13,27 @@ public static class MeshSlicerSelfCheck
         CheckOverlappingCubes(cube);
         CheckHollowModel(cube);
         CheckOpenWalls();
+        CheckKeepInTunnel();
+        CheckGround(cube);
         Debug.Log("MeshSlicer self-check done");
+    }
+
+    static void CheckKeepInTunnel()
+    {
+        Debug.Assert(Mathf.Approximately(ModelFitter.KeepInTunnel(1f, 0.5f, 2.5f, 10f, 0.1f), 1f), "ground: inside range moved");
+        Debug.Assert(Mathf.Approximately(ModelFitter.KeepInTunnel(-1f, 0.5f, 2.5f, 10f, 0.1f), -0.4f), "ground: not clamped to floor");
+        Debug.Assert(Mathf.Approximately(ModelFitter.KeepInTunnel(9f, 0.5f, 2.5f, 10f, 0.1f), 7.4f), "ground: not clamped to ceiling");
+        Debug.Assert(Mathf.Approximately(ModelFitter.KeepInTunnel(0f, 0f, 12f, 10f, 0.1f), -1f), "ground: too big not centered");
+        Debug.Assert(Mathf.Approximately(ModelFitter.KeepInTunnel(5f, 0f, 9.8f, 10f, 0.1f), 0.1f), "ground: jump at exact fit");
+    }
+
+    static void CheckGround(Mesh cube)
+    {
+        var wheel = Combine((cube, Matrix4x4.identity), (cube, Matrix4x4.Translate(new Vector3(0f, -1f, 2f))));
+        var s = MeshSlicer.Slice(wheel, Matrix4x4.identity, new Plane(Vector3.forward, Vector3.zero), Vector3.up);
+        Debug.Assert(Mathf.Abs(s.MinV - s.GroundV - 1f) < 1e-4f && Mathf.Abs(s.MaxV - s.GroundV - 2f) < 1e-4f,
+            $"ground: section {s.MinV - s.GroundV}..{s.MaxV - s.GroundV} above ground, expected 1..2");
+        Object.DestroyImmediate(wheel);
     }
 
     static void CheckCube(Mesh cube)

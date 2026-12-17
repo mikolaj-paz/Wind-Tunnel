@@ -24,11 +24,28 @@ public static class MeshSlicer
         float size = localToWorld.MultiplyVector(bounds.size).magnitude;
         float weld = Mathf.Max(size * WeldRatio, 1e-9f);
 
-        var segments = CutTriangles(ToWorld(verts, localToWorld), tris, plane, section);
+        var world = ToWorld(verts, localToWorld);
+        var segments = CutTriangles(world, tris, plane, section);
         var chains = TraceChains(LinkSegments(segments, weld));
         var closed = CloseGaps(ToClipperPaths(chains, weld), size * CloseRadius);
         section.Contours = ToContours(closed);
+        section.GroundV = float.MaxValue;
+        foreach (var w in world) section.GroundV = Mathf.Min(section.GroundV, Vector3.Dot(w - section.Origin, section.AxisV));
+        (section.MinV, section.MaxV) = VerticalExtent(section.Contours);
         return section;
+    }
+
+    // Pusty przekrój: (0, 0), żeby nie liczyć dalej na nieskończonościach.
+    static (float min, float max) VerticalExtent(List<Vector2[]> contours)
+    {
+        float min = float.MaxValue, max = float.MinValue;
+        foreach (var c in contours)
+            foreach (var p in c)
+            {
+                min = Mathf.Min(min, p.y);
+                max = Mathf.Max(max, p.y);
+            }
+        return min <= max ? (min, max) : (0f, 0f);
     }
 
     public static Vector3[] ToWorld(Vector3[] verts, Matrix4x4 localToWorld)

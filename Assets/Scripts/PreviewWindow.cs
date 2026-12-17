@@ -1,5 +1,3 @@
-// Odkomentuj, żeby przywrócić przesunięcia X/Z płaszczyzny pionowej (#define musi być przed using).
-// #define VERTICAL_OFFSET
 using System;
 using System.Collections.Generic;
 using ImGuiNET;
@@ -69,6 +67,7 @@ public class PreviewWindow : MonoBehaviour
         mf.transform.localScale = objectStartScale;
         FitObjectToPlane();
         slicerController.DisplayScale = 1f;
+        slicerController.GroundOffset = 0f; // świeży model stoi na ziemi
     }
 
     private void FitObjectToPlane()
@@ -110,8 +109,11 @@ public class PreviewWindow : MonoBehaviour
 
     // ---------- Płaszczyzna ----------
 
-    private void ResetPlane() =>
+    private void ResetPlane()
+    {
         planeTransform.SetLocalPositionAndRotation(planeCenter, PlaneRotation(vertical, planeStartAngle, 0));
+        slicerController.GroundMode = vertical;
+    }
 
     private static Quaternion PlaneRotation(bool vertical, float startAngle, int angle) =>
         vertical ? Quaternion.Euler(0f, startAngle + angle, 0f) : Quaternion.Euler(-90f, 0f, 90f);
@@ -129,6 +131,7 @@ public class PreviewWindow : MonoBehaviour
         DrawDisplayScaleSlider();
         DrawPlaneModeButtons();
         DrawPlaneSliders();
+        if (vertical) DrawGroundOffsetSlider();
         if (previewCameraOutputTexture != null) DrawFullWidthImage(previewCameraOutputTexture);
         ImGui.End();
     }
@@ -193,16 +196,23 @@ public class PreviewWindow : MonoBehaviour
     private static bool DrawVerticalPlaneSliders(ref Vector3 offset, ref int angle, Vector3 maxOffset)
     {
         bool changed = false;
-#if VERTICAL_OFFSET
-        changed |= ImGui.SliderFloat("Przesunięcie X", ref offset.x, -maxOffset.x, maxOffset.x);
-        changed |= ImGui.SliderFloat("Przesunięcie Z", ref offset.z, -maxOffset.z, maxOffset.z);
-#endif
         changed |= ImGui.SliderInt("Kąt obrotu", ref angle, -180, 180, angle + "°");
         return changed;
     }
 
     private static bool DrawHorizontalPlaneSlider(ref Vector3 offset, Vector3 maxOffset) =>
         ImGui.SliderFloat("Przesunięcie Y", ref offset.y, -maxOffset.y, maxOffset.y);
+
+    private void DrawGroundOffsetSlider()
+    {
+        var range = slicerController.GroundOffsetRange;
+        bool tooBig = range.x > range.y; // model nie mieści się w tunelu i stoi na środku = w połowie między limitami
+        float offset = tooBig ? (range.x + range.y) / 2f : Mathf.Clamp(slicerController.GroundOffset, range.x, range.y);
+        ImGui.BeginDisabled(tooBig);
+        if (ImGui.SliderFloat("Wysokość nad ziemią", ref offset, range.x, Mathf.Max(range.x, range.y), "%.3f"))
+            slicerController.GroundOffset = offset;
+        ImGui.EndDisabled();
+    }
 
     private static void DrawFullWidthImage(Texture texture)
     {

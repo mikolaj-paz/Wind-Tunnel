@@ -21,6 +21,7 @@ public class SimulationController : MonoBehaviour
     private const int MarginInlet = 4;                  // wlot: 0-16 komórek nie zmienia wyniku
     private const float MarginOutletHeights = 0.5f;     // wylot, w wysokościach tunelu: błąd zależy od odległości, nie od liczby komórek
     private const int MarginWall = 1;                   // rząd 0 i ostatni to ściana tunelu, 1 chowa ją za ekranem
+    private const int MinGapCells = 0;                  // odstęp przekroju od podłogi/sufitu
 
     // Zakresy widoku (pomiary w Benchmarks/README.md). Stałe, bo FluidSim2D.PressureTolerance
     // jest dobrana do kroku mapy kolorów = szerokość zakresu Cp / 256.
@@ -95,6 +96,7 @@ public class SimulationController : MonoBehaviour
         DestroyGrid();
         float cellSize = TunnelHeight / _simulationGridSize.y;
         SetupCamera(Camera.main, TunnelHeight);
+        _slicerController.SetTunnel(TunnelHeight, MinGapCells * cellSize);
 
         int marginOutlet = Mathf.CeilToInt(MarginOutletHeights * _simulationGridSize.y);
         _sim = new FluidSim2D(MarginInlet + _simulationGridSize.x + marginOutlet, _simulationGridSize.y + 2 * MarginWall, cellSize);
@@ -128,8 +130,10 @@ public class SimulationController : MonoBehaviour
     {
         var contours = _slicerController.CurrentSection.Contours;
         if (contours == null) return;
-        float c = _sim.CellSize / _slicerController.SliceObjectScale();
-        var area = new Rect((-_simulationGridSize.x / 2f - MarginInlet) * c, (-_simulationGridSize.y / 2f - MarginWall) * c, _sim.Width * c, _sim.Height * c);
+        float k = _slicerController.SliceObjectScale();
+        float c = _sim.CellSize / k;
+        float yMin = (-_simulationGridSize.y / 2f - MarginWall) * c - _slicerController.VerticalShift() / k;
+        var area = new Rect((-_simulationGridSize.x / 2f - MarginInlet) * c, yMin, _sim.Width * c, _sim.Height * c);
         var mask = SectionRasterizer.Rasterize(contours, area, _sim.Width, _sim.Height); // nowa tablica co wywołanie, więc bezpieczna do przekazania
         _commands.Enqueue(s => s.SetObstacle(mask));
     }

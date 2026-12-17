@@ -24,6 +24,11 @@ public static class ModelFitter
         return diameter > 0f ? targetSize / diameter : 1f;
     }
 
+    public static float KeepInTunnel(float lift, float bottom, float top, float height, float gap) =>
+        top - bottom <= height - 2f * gap
+            ? Mathf.Clamp(lift, gap - bottom, height - gap - top)
+            : (height - bottom - top) / 2f;
+
     public static Bounds BoundsInPlaneSpace(Transform obj, Vector3[] verts, Transform plane) =>
         BoundsOf(verts, WorldToPlaneSpace(plane) * obj.localToWorldMatrix);
 
