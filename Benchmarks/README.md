@@ -1,0 +1,155 @@
+# Benchmark `FluidSim2D`
+
+Pomiary, z których wynikają stałe w `FluidSim2D` i marginesy w `SimulationController`.
+Każdą wartość wybrano z wykresu, a nie na oko. Porównanie dotyczy wersji sprzed optymalizacji (commit `37a8bfa`) i obecnej.
+
+## Przypadek testowy
+
+- Tunel jak w scenie: wysokość 10 m, widoczna siatka $256 \times 144$ (komórka 6,9 cm), ściany u góry i u dołu.
+- Walec o średnicy $D = 2{,}5\ \mathrm{m}$ (1/4 wysokości tunelu) na środku widocznego obszaru, $U = 5\ \mathrm{m/s}$, start z pustego tunelu.
+- Czas bezwymiarowy $t^* = t\,U/D$. Ślad wirowy (ścieżka Kármána) rozwija się od $t^* \approx 20$. Średnie liczymy z $t^* = 40\ldots100$.
+- $C_d$ i $C_l$ to siła ciśnienia na przeszkodę względem $\tfrac12 \rho U^2 D$. $St$ to częstotliwość zmian $C_l$ razy $D/U$.
+
+> [!NOTE]
+> **Próg widoczności:** domyślny zakres widoku ciśnienia to $C_p \in [-2, 2]$, a mapa kolorów ma 256 kroków. Jeden krok to $0{,}0156\ C_p$.
+> Różnica poniżej tej wartości jest na ekranie niewidoczna. Każdy wykres błędu ma tę linię.
+
+## Wyniki
+
+### Czas: $8\times$ szybciej na sekundę symulacji
+
+![Rozkład czasu podkroku](charts/01_profile.png)
+
+W starej wersji czas dzielił się mniej więcej po równo między adwekcję, dyfuzję i ciśnienie.
+
+Liczby w ms na podkrok: stara wersja na $284 \times 146$, nowa na $332 \times 146$ (o 17% więcej komórek przez dłuższy wylot).
+
+- **Dyfuzja** (38,7 → 0,5 ms): 30 iteracji Jacobiego zastąpiła jedna. Przy lepkości powietrza współczynnik
+  $a = \nu\,\Delta t/\Delta x^2 \approx 4\cdot10^{-5}$, więc jedna iteracja różni się od rozwiązania dokładnego o rząd $a^2$.
+- **Adwekcja** (28,5 → 9,2 ms): ten sam algorytm (śledzenie wstecz metodą midpoint, interpolacja dwuliniowa).
+  Zmiany: bez wywołań `Mathf` w pętli, prędkość w punkcie startu brana wprost ze ścian zamiast interpolacji,
+  maska przeszkody jako tablica 1D zamiast `bool[,]`, pominięte ściany wlotu i wylotu, które i tak nadpisują warunki brzegowe.
+- **Ciśnienie** (42,4 → 6,8 ms): inny solver, opisany niżej. Jest jednocześnie szybszy i dokładny.
+
+Mimo większej siatki podkrok jest $6{,}6\times$ szybszy (109,7 → 16,6 ms).
+Robi też mniej podkroków (80 zamiast 100 na sekundę przy U = 5 m/s, patrz CFL).
+
+![Skalowanie](charts/02_scaling.png)
+
+Koszt nowej wersji rośnie liniowo z liczbą komórek (0,34 µs na komórkę, w starej 2,7–3,0 µs),
+bo średnia liczba iteracji solvera nie zależy od rozdzielczości (1,95–2,2 od $128 \times 72$ do $512 \times 288$).
+Przy siatce ze sceny jedna sekunda symulacji kosztuje 1,3 s obliczeń, czyli symulacja płynie w ~75% czasu rzeczywistego.
+Siatka $192 \times 108$ mieści się w czasie rzeczywistym.
+
+### Ciśnienie: stary solver nie zbiegał
+
+![Zbieżność solverów](charts/03_solver.png)
+
+Wykres pokazuje błąd $C_p$ jednego podkroku względem rozwiązania dokładnego tego samego układu, na rozwiniętym śladzie.
+
+- **SOR, 30 iteracji od zera (stara wersja):** błąd max $1{,}9\ C_p$ (RMS 0,69). Nawet 800 iteracji zostawia 0,63.
+  Najwolniej zbiegają gładkie składowe w skali całego tunelu (od wlotu do wylotu ~300 komórek).
+  W starym widoku ciśnienia lokalne szczegóły przy przeszkodzie były rozpoznawalne, ale poziom ciśnienia w dużej skali już nie.
+- **MIC(0)-PCG** (pierwsza próba): zbiega dopiero po ~100 iteracjach (150 ms).
+  Gorzej, że z kryterium stopu na dywergencji (resztę) i startem od poprzedniego ciśnienia kończy po 2 iteracjach
+  z dywergencją $10^{-3}$, a błąd $C_p$ zostaje na poziomie 0,11 RMS (0,29 max). Gładki błąd ciśnienia prawie nie zmienia dywergencji,
+  więc kryterium go nie widzi i błąd przenosi się z kroku na krok. To przy okazji tłumaczy obserwację z komentarza starej wersji,
+  że start od poprzedniego phi „rozbiega się”.
+- **MGPCG** (wybrany): PCG z V-cyklem multigridu jako preconditionerem (McAdams, Sifakis, Teran 2010).
+  Multigrid usuwa gładkie składowe na rzadszych siatkach. Od zera w 6 iteracjach (15 ms) osiąga błąd max 0,0015,
+  a od poprzedniego ciśnienia jedna iteracja (4,3 ms) daje 0,0099.
+  Wynik preconditionera $z = M^{-1} r$ przybliża sam błąd ciśnienia, więc kryterium stopu jest wyrażone w jednostkach $C_p$,
+  a nie dywergencji. Wszystkie poziomy multigridu przebudowuje `SetObstacle`.
+
+### Tolerancja ciśnienia: $0{,}01\ C_p$
+
+![Tolerancja](charts/04_tolerance.png)
+
+Podczas przebiegu co 5 kroków ten sam układ jest rozwiązywany do końca, a prawdziwy błąd porównywany z wynikiem symulacji.
+Przebieg nie jest przy tym zaburzany. 0,01 to najluźniejsza tolerancja, przy której błąd ani razu nie przekroczył kroku mapy kolorów
+(max 0,0095, 95% kroków poniżej 0,0084). Dywergencja po projekcji wynosi wtedy max $1{,}2\cdot10^{-3}\ U/\Delta x$. Średnio ~2 iteracje na podkrok.
+Przy 0,03 najgorszy krok ma błąd 0,025, więc zmiana bywa widoczna. Przy 0,001 koszt rośnie o ~20%.
+> [!TIP]
+> Gdyby zakres widoku $C_p$ miał być węższy niż $[-2, 2]$, tolerancję trzeba zmniejszyć proporcjonalnie.
+
+Pozostałe stałe solvera również wynikają z pomiaru:
+
+| Stała | Wartość | Pomiar |
+|---|:---:|---|
+| przejścia wygładzania w V-cyklu | 2 | 1: 5,08 ms, 2: 5,35 ms, 3: 6,55 ms na podkrok. 1 i 2 różnią się w granicach szumu, a tolerancja była weryfikowana dla 2 |
+| limit iteracji | 50 | najwięcej zmierzone 9 (start od zera); limit chroni tylko przed zawieszeniem przy awarii |
+
+### Powietrze: stałe zamiast suwaków, bez temperatury
+
+![Lepkość](charts/05_viscosity.png)
+
+- **Gęstość** skraca się w obu widokach: $C_p = \dfrac{p}{\tfrac12 \rho U^2}$ i $|\mathbf{v}|/U$. Wpływa tylko na ciśnienie w Pa.
+  Stała to $1{,}204\ \mathrm{kg/m^3}$ (20 °C, 101 325 Pa, $\rho = p/(RT)$).
+- **Lepkość** powietrza ($\nu = 1{,}506\cdot10^{-5}\ \mathrm{m^2/s}$, wzór Sutherlanda) zmienia pole $C_p$ o $1{,}7\cdot10^{-4}$ RMS (max $5{,}8\cdot10^{-4}$).
+  To $90\times$ mniej niż krok mapy kolorów i $10\times$ mniej niż błąd samego solvera przy domyślnej tolerancji. $C_d$, RMS $C_l$ i $St$ są identyczne jak przy $\nu = 0$.
+  Widoczny wpływ pojawia się dopiero od $\nu \approx 10^{-3}\ \mathrm{m^2/s}$, czyli tam, gdzie zaczyna dominować lepkość numeryczna adwekcji.
+  Przy tej siatce lepkość powietrza jest od niej mniejsza o dwa rzędy wielkości.
+- **Temperatura** zmienia ν o ±20% w zakresie 0…50 °C, a gęstość i tak się skraca. Suwak temperatury nie zmieniłby więc niczego na ekranie.
+  Dawna domyślna lepkość $5\cdot10^{-4}$ dawała już mierzalną różnicę (0,006 RMS, 0,019 max).
+
+Lepkość powietrza zostaje w modelu: kosztuje 0,4 ms na podkrok (2%), a model pozostaje fizycznie kompletny,
+gdyby kiedyś zmieniła się skala tunelu albo rozdzielczość.
+
+### Krok czasowy: $\mathrm{CFL} = 1$ względem prędkości napływu
+
+![CFL](charts/06_cfl.png)
+
+Stara wersja miała stały podkrok 0,01 s, czyli przy $U = 5\ \mathrm{m/s}$ CFL wynosił 0,72, a przy $U = 1\ \mathrm{m/s}$ tylko 0,14.
+Nowa wersja dzieli krok tak, żeby powietrze z prędkością napływu przechodziło najwyżej 1 komórkę na podkrok.
+
+- Mniejszy CFL to więcej interpolacji na sekundę, a więc więcej dyfuzji numerycznej. Wiry w śladzie słabną
+  (RMS $C_l$ 1,10 przy 0,25, 1,16 przy 1), a koszt rośnie odwrotnie do CFL.
+- Między CFL 1 a 1,5 wyniki są na plateau. Przy 2 wiry znów słabną (RMS $C_l$ 1,11), a za płytką grubości 2 komórek pojawia się
+  ~$2{,}5\times$ większa prędkość „przeciekająca” przez przeszkodę.
+- CFL 1 to największa wartość, przy której ślad w przepływie swobodnym nie przeskakuje komórki.
+  1,5 daje te same liczby dla walca przy koszcie −25%, ale nie sprawdzaliśmy go na przeszkodach grubości 1 komórki (np. krawędź spływu profilu).
+
+![Prędkość napływu](charts/08_speed.png)
+
+Bez fizycznej lepkości (patrz wyżej) przepływ przy innym U to ten sam przepływ w innym tempie,
+więc pole w $t^* = 8$ powinno być identyczne. Stara wersja przez stały podkrok 0,01 s różniła się o 0,63 RMS przy $U = 1\ \mathrm{m/s}$
+(CFL 0,14) i o 0,15 przy $U = 20\ \mathrm{m/s}$. Nowa różni się o 0,012 przy 20 m/s i o 0,040 przy 1 m/s.
+Reszta różnicy przy 1 m/s wynika z limitu 0,05 s symulacji na jedno wywołanie `Step` (`MaxFrameTime`):
+jeden podkrok 0,05 s przy $U = 1\ \mathrm{m/s}$ to CFL 0,72, a nie ~1. Usunięcie tego wymaga kroku o stałej długości z akumulacją czasu
+między klatkami. Przy małych prędkościach obraz odświeżałby się wtedy rzadziej niż klatki (przy 1 m/s co ~70 ms).
+
+### Marginesy poza ekranem
+
+![Marginesy](charts/07_margins.png)
+
+- **Wylot:** błąd średniego Cp w widocznym obszarze zależy od długości marginesu w metrach, a nie od liczby komórek.
+  Krzywe dla $256 \times 144$ i $128 \times 72$ pokrywają się w jednostkach wysokości tunelu. Stare 24 komórki (0,17 wysokości przy $256 \times 144$)
+  dawały 0,041 RMS, czyli 2,6 kroku mapy kolorów. Nowa wartość to **0,5 wysokości tunelu** (72 komórki przy $256 \times 144$):
+  0,005 RMS przy $256 \times 144$ i 0,004 przy $128 \times 72$. Kosztuje +17% komórek.
+- **Wlot:** 0, 4 i 16 komórek różnią się od 64 o najwyżej 0,001 RMS. Zostaje 4.
+- **Ściany:** 1 rząd. Rząd 0 i ostatni to ściana tunelu, więc ten margines tylko chowa ją za krawędzią ekranu. To kwestia definicji tunelu, nie dokładności.
+
+### Pola i siły: stara i nowa wersja
+
+![Pola](charts/09_fields.png)
+
+| $t^* = 40\ldots100$ | $C_d$ | RMS $C_l$ | $St$ |
+|---|:---:|:---:|:---:|
+| stara wersja | 0,86 | 0,29 | 0,15 |
+| nowa wersja | 1,98 | 1,16 | 0,24 |
+
+Dla walca w nieograniczonym przepływie $St \approx 0{,}2$, a $C_d \approx 1{,}2$. Blokada 25% przekroju tunelu podnosi obie wartości.
+Stara wersja leży poniżej wartości bez ścian, czyli niefizycznie. Różni się też częstotliwość odrywania wirów,
+więc niezbieżna projekcja psuła nie tylko wyświetlane ciśnienie, ale i sam przepływ.
+Widać to po masie. Średnie $u/U$ na lewej krawędzi ekranu wynosi w obu wersjach ~1, a na prawej w starej 0,84 ($t^* = 8$),
+0,92 ($t^* = 100$) i 0,68 średnio w $t^* = 40\ldots100$. W nowej wersji na obu krawędziach jest 1,000.
+Pasy wirowości przy górnej i dolnej ścianie w starej wersji to warstwa przyścienna z lepkości $5\cdot10^{-4}$.
+
+## Ograniczenia pomiaru
+
+> [!WARNING]
+> Wyniki dotyczą jednej geometrii i jednej platformy. Poniższe punkty określają zakres, w którym są ważne.
+
+- Czas mierzony w `mono.exe` z Unity poza edytorem. W edytorze i w buildzie Windows (Mono) powinien być zbliżony. Build Linux (IL2CPP) nie był mierzony.
+- Jedna geometria (walec, 25% wysokości tunelu) i płytka. Większy obiekt ma dłuższy ślad i może potrzebować dłuższego wylotu.
+- Ciśnienie w multigridzie ma sprawdzoną zbieżność dla tej geometrii i siatek $128 \times 72 \ldots 512 \times 288$. Obiekty z zamkniętymi pustymi wnętrzami (płyn otoczony ciałem stałym) nie były testowane.

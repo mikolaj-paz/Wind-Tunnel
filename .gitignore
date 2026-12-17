@@ -116,3 +116,14 @@ InitTestScene*.unity*
 # NuGetForUnity: paczki odtwarzane z Assets/packages.config
 /[Aa]ssets/[Pp]ackages/
 /[Aa]ssets/[Pp]ackages.meta
+
+# Benchmark FluidSim2D: w repo tylko wyniki (README z opisem i wykresy), skrypty i surowe dane lokalnie
+/Benchmarks/*
+!/Benchmarks/README.md
+!/Benchmarks/charts/
+
+# Python cache
+__pycache__/
+
+# Local docs
+/Docs/Local/

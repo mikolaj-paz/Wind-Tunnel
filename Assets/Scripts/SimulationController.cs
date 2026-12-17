@@ -8,9 +8,6 @@ public class SimulationController : MonoBehaviour
     [SerializeField] private Material _tunnelMaterial;
     [SerializeField] private SlicerController _slicerController;
     [SerializeField, Min(1)] private Vector2Int _simulationGridSize = new(128, 72);
-    [SerializeField, Min(0)] private int _marginInlet = 4;       // komórki poza ekranem z lewej
-    [SerializeField, Min(0)] private int _marginOutlet = 24;     // z prawej (bufor wylotu)
-    [SerializeField, Min(1)] private int _marginWall = 1;        // u góry i u dołu; rząd 0 i ostatni to ściana tunelu, więc min. 1 chowa ją za ekranem
     [SerializeField] private SimParams _simulationParams = new();
     [SerializeField] private Vector2 _pressureRange = new(-2f, 2f); // zakres Cp
     [SerializeField] private Vector2 _speedRange = new(0f, 2f); // zakres |v| / prędkość napływu
@@ -21,6 +18,11 @@ public class SimulationController : MonoBehaviour
     private const float GridAspect = 16f / 9f;
     private const float TunnelHeight = 10f;
     private const float MinStepInterval = 1f / 120f; // szybka symulacja nie zajmuje całego rdzenia
+
+    // Komórki poza ekranem (pomiary w Benchmarks/README.md).
+    private const int MarginInlet = 4;                  // wlot: 0-16 komórek nie zmienia wyniku
+    private const float MarginOutletHeights = 0.5f;     // wylot, w wysokościach tunelu: błąd zależy od odległości, nie od liczby komórek
+    private const int MarginWall = 1;                   // rząd 0 i ostatni to ściana tunelu, 1 chowa ją za ekranem
 
     // Symulacja należy do wątku symulacji. Wątek główny czyta tylko niezmienne Width/Height/CellSize,
     // a resztę przekazuje przez _commands (wejście) i _readyFrame (wyjście).
@@ -37,7 +39,7 @@ public class SimulationController : MonoBehaviour
     private Texture2D _fieldTex, _colorMap;
     private Material _material;
     private GameObject _quad;
-    private (Material, Vector2Int, int, int, int) _builtGrid;
+    private (Material, Vector2Int) _builtGrid;
     private bool _dirty;
     private Vector2Int _prevGridSize;
 
@@ -70,7 +72,7 @@ public class SimulationController : MonoBehaviour
 
     public void Rebuild()
     {
-        var grid = (_tunnelMaterial, _simulationGridSize, _marginInlet, _marginOutlet, _marginWall);
+        var grid = (_tunnelMaterial, _simulationGridSize);
         if (_sim == null || grid != _builtGrid)
         {
             BuildGrid();
@@ -91,7 +93,8 @@ public class SimulationController : MonoBehaviour
         float cellSize = TunnelHeight / _simulationGridSize.y;
         SetupCamera(Camera.main, TunnelHeight);
 
-        _sim = new FluidSim2D(_marginInlet + _simulationGridSize.x + _marginOutlet, _simulationGridSize.y + 2 * _marginWall, cellSize);
+        int marginOutlet = Mathf.CeilToInt(MarginOutletHeights * _simulationGridSize.y);
+        _sim = new FluidSim2D(MarginInlet + _simulationGridSize.x + marginOutlet, _simulationGridSize.y + 2 * MarginWall, cellSize);
         _fieldTex = new Texture2D(_sim.Width, _sim.Height, TextureFormat.RGBAFloat, false) { wrapMode = TextureWrapMode.Clamp };
         _readyFrame = new Vector4[_sim.Width * _sim.Height];
         Pack(_sim, _readyFrame); // pierwsza klatka od razu, wątek jeszcze nie działa
@@ -103,7 +106,7 @@ public class SimulationController : MonoBehaviour
         _material.SetTexture("_FieldTex", _fieldTex);
         _material.SetVector("_VisibleST", new Vector4(
             (float)_simulationGridSize.x / _sim.Width, (float)_simulationGridSize.y / _sim.Height,
-            (float)_marginInlet / _sim.Width, (float)_marginWall / _sim.Height));
+            (float)MarginInlet / _sim.Width, (float)MarginWall / _sim.Height));
     }
 
     void ApplyDisplay()
@@ -123,7 +126,7 @@ public class SimulationController : MonoBehaviour
         var contours = _slicerController.CurrentSection.Contours;
         if (contours == null) return;
         float c = _sim.CellSize / _slicerController.SliceObjectScale();
-        var area = new Rect((-_simulationGridSize.x / 2f - _marginInlet) * c, (-_simulationGridSize.y / 2f - _marginWall) * c, _sim.Width * c, _sim.Height * c);
+        var area = new Rect((-_simulationGridSize.x / 2f - MarginInlet) * c, (-_simulationGridSize.y / 2f - MarginWall) * c, _sim.Width * c, _sim.Height * c);
         var mask = SectionRasterizer.Rasterize(contours, area, _sim.Width, _sim.Height); // nowa tablica co wywołanie, więc bezpieczna do przekazania
         _commands.Enqueue(s => s.SetObstacle(mask));
     }
@@ -214,7 +217,7 @@ public class SimulationController : MonoBehaviour
             _hasNewFrame = false;
             _fieldTex.GetPixelData<Vector4>(0).CopyFrom(_readyFrame);
             _material.SetFloat("_Inflow", _readyParams.InflowSpeed);
-            _material.SetFloat("_Density", _readyParams.Density);
+            _material.SetFloat("_Density", FluidSim2D.AirDensity);
         }
         _fieldTex.Apply(false);
     }
