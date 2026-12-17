@@ -32,6 +32,15 @@ public static class ModelFitter
     public static Bounds BoundsInPlaneSpace(Transform obj, Vector3[] verts, Transform plane) =>
         BoundsOf(verts, WorldToPlaneSpace(plane) * obj.localToWorldMatrix);
 
+    // Zakres wzdłuż normalnej płaszczyzny (jej lokalne Z) względem center. Po wierzchołkach, bo AABB obróconego modelu wystaje poza niego.
+    public static Vector2 RangeAlongNormal(Transform obj, Vector3[] verts, Transform plane, Vector3 center)
+    {
+        var toPlane = Quaternion.Inverse(plane.localRotation);
+        var b = BoundsOf(verts, Matrix4x4.Rotate(toPlane) * WorldToPlaneSpace(plane) * obj.localToWorldMatrix);
+        float c = (toPlane * center).z;
+        return new Vector2(b.min.z - c, b.max.z - c);
+    }
+
     public static Bounds BoundsOf(Vector3[] verts, Matrix4x4 m)
     {
         var b = new Bounds(m.MultiplyPoint3x4(verts[0]), Vector3.zero);

@@ -31,6 +31,8 @@ public class PreviewWindow : MonoBehaviour
     private float planeStartAngle;
     private bool vertical = true;
     private Vector3 maxOffset;
+    private Vector2 shiftRange;
+    private Vector3[] verts;
 
     private void Awake()
     {
@@ -43,6 +45,7 @@ public class PreviewWindow : MonoBehaviour
         library = new ModelLibrary(models);
         if (models.Count > 0) ShowModel(0);
         else FitObjectToPlane();
+        ResetPlane();
     }
 
     private void OnEnable() => UImGui.UImGuiUtility.Layout += OnLayout;
@@ -73,7 +76,8 @@ public class PreviewWindow : MonoBehaviour
     private void FitObjectToPlane()
     {
         var mf = slicerController.ObjectToSlice;
-        var extents = ModelFitter.FitToPlane(mf.transform, mf.sharedMesh.vertices, planeTransform, planeCenter, objectSizeToPlaneRatio);
+        verts = mf.sharedMesh.vertices;
+        var extents = ModelFitter.FitToPlane(mf.transform, verts, planeTransform, planeCenter, objectSizeToPlaneRatio);
         maxOffset = extents * (1f - EdgeMargin);
     }
 
@@ -111,8 +115,15 @@ public class PreviewWindow : MonoBehaviour
 
     private void ResetPlane()
     {
-        planeTransform.SetLocalPositionAndRotation(planeCenter, PlaneRotation(vertical, planeStartAngle, 0));
+        SetPlaneAtCenter(PlaneRotation(vertical, planeStartAngle, 0));
         slicerController.GroundMode = vertical;
+    }
+
+    private void SetPlaneAtCenter(Quaternion rotation)
+    {
+        planeTransform.SetLocalPositionAndRotation(planeCenter, rotation);
+        var r = ModelFitter.RangeAlongNormal(slicerController.ObjectToSlice.transform, verts, planeTransform, planeCenter);
+        shiftRange = new Vector2(-r.y, -r.x) * (1f - EdgeMargin);
     }
 
     private static Quaternion PlaneRotation(bool vertical, float startAngle, int angle) =>
@@ -180,24 +191,25 @@ public class PreviewWindow : MonoBehaviour
         if (horizontalClicked) vertical = false;
         if (verticalClicked) vertical = true;
         if (horizontalClicked || verticalClicked || resetClicked) ResetPlane();
+        if (resetClicked) slicerController.GroundOffset = 0f;
     }
 
     private void DrawPlaneSliders()
     {
+        if (vertical) { DrawVerticalPlaneSliders(); return; }
         var offset = planeTransform.localPosition - planeCenter;
-        int angle = vertical ? CurrentPlaneAngle() : 0;
-        bool changed = vertical
-            ? DrawVerticalPlaneSliders(ref offset, ref angle, maxOffset)
-            : DrawHorizontalPlaneSlider(ref offset, maxOffset);
-        if (changed)
-            planeTransform.SetLocalPositionAndRotation(planeCenter + offset, PlaneRotation(vertical, planeStartAngle, angle));
+        if (DrawHorizontalPlaneSlider(ref offset, maxOffset)) planeTransform.localPosition = planeCenter + offset;
     }
 
-    private static bool DrawVerticalPlaneSliders(ref Vector3 offset, ref int angle, Vector3 maxOffset)
+    private void DrawVerticalPlaneSliders()
     {
-        bool changed = false;
-        changed |= ImGui.SliderInt("Kąt obrotu", ref angle, -180, 180, angle + "°");
-        return changed;
+        int angle = CurrentPlaneAngle();
+        var normal = planeTransform.localRotation * Vector3.back;
+        float shift = Vector3.Dot(planeTransform.localPosition - planeCenter, normal);
+        bool rotated = ImGui.SliderInt("Kąt obrotu", ref angle, -180, 180, angle + "°");
+        bool shifted = ImGui.SliderFloat("Przesunięcie boczne", ref shift, shiftRange.x, shiftRange.y, "%.3f");
+        if (rotated) SetPlaneAtCenter(PlaneRotation(true, planeStartAngle, angle));
+        else if (shifted) planeTransform.localPosition = planeCenter + normal * shift;
     }
 
     private static bool DrawHorizontalPlaneSlider(ref Vector3 offset, Vector3 maxOffset) =>
