@@ -168,8 +168,6 @@ MonoBehaviour:
   _simulationGridSize: {x: 256, y: 144}
   _simulationParams:
     InflowSpeed: 5
-  _pressureRange: {x: -2, y: 2}
-  _speedRange: {x: 0, y: 2}
   _smoothing: 1
   _pressureColors:
     serializedVersion: 2

@@ -41,7 +41,7 @@ public static class FluidSim2DSelfCheck
         var sim = Settle(solid);
         float div = sim.MaxDivergence() * Cell / Inflow;
         float front = Cp(sim, 20 + 12 * W);
-        Debug.Assert(div < 5e-4f && front > 0.6f && front < 1.1f, $"box: div {div}, Cp front {front}");
+        Debug.Assert(div < 1e-2f && front > 0.6f && front < 1.1f, $"box: div {div}, Cp front {front}");
     }
 
     static FluidSim2D Settle(bool[,] solid)

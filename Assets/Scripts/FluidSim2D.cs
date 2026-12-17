@@ -18,7 +18,7 @@ public class FluidSim2D
     // Strojenie: wartości i ich uzasadnienie w Benchmarks/README.md.
     // internal tylko po to, żeby benchmark kompilowany z tym plikiem mógł je zmieniać.
     internal float Cfl = 1.0f;                  // ile komórek przepływ przy prędkości napływu pokonuje w jednym podkroku
-    internal float PressureTolerance = 1e-2f;   // szacowany max błąd ciśnienia, w jednostkach Cp
+    internal float PressureTolerance = 1e-2f;   // szacowany max błąd ciśnienia, w jednostkach Cp; < 1 krok mapy kolorów (zakres Cp -5..1)
     internal int MaxPressureIterations = 50;    // zwykle 1-3, najwięcej zmierzone 9 (start od zera); limit tylko na wypadek awarii
     internal float Viscosity = AirViscosity;
 

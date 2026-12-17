@@ -1,6 +1,6 @@
 # Benchmark `FluidSim2D`
 
-Pomiary, z których wynikają stałe w `FluidSim2D` i marginesy w `SimulationController`.
+Pomiary, z których wynikają stałe w `FluidSim2D` oraz marginesy i zakresy widoku w `SimulationController`.
 Każdą wartość wybrano z wykresu, a nie na oko. Porównanie dotyczy wersji sprzed optymalizacji (commit `37a8bfa`) i obecnej.
 
 ## Przypadek testowy
@@ -11,7 +11,7 @@ Każdą wartość wybrano z wykresu, a nie na oko. Porównanie dotyczy wersji sp
 - $C_d$ i $C_l$ to siła ciśnienia na przeszkodę względem $\tfrac12 \rho U^2 D$. $St$ to częstotliwość zmian $C_l$ razy $D/U$.
 
 > [!NOTE]
-> **Próg widoczności:** domyślny zakres widoku ciśnienia to $C_p \in [-2, 2]$, a mapa kolorów ma 256 kroków. Jeden krok to $0{,}0156\ C_p$.
+> **Próg widoczności:** zakres widoku ciśnienia to $C_p \in [-5, 1]$ (patrz [Zakresy widoku](#zakresy-widoku)), a mapa kolorów ma 256 kroków. Jeden krok to $6/256 = 0{,}0234\ C_p$.
 > Różnica poniżej tej wartości jest na ekranie niewidoczna. Każdy wykres błędu ma tę linię.
 
 ## Wyniki
@@ -66,11 +66,12 @@ Wykres pokazuje błąd $C_p$ jednego podkroku względem rozwiązania dokładnego
 ![Tolerancja](charts/04_tolerance.png)
 
 Podczas przebiegu co 5 kroków ten sam układ jest rozwiązywany do końca, a prawdziwy błąd porównywany z wynikiem symulacji.
-Przebieg nie jest przy tym zaburzany. 0,01 to najluźniejsza tolerancja, przy której błąd ani razu nie przekroczył kroku mapy kolorów
-(max 0,0095, 95% kroków poniżej 0,0084). Dywergencja po projekcji wynosi wtedy max $1{,}2\cdot10^{-3}\ U/\Delta x$. Średnio ~2 iteracje na podkrok.
-Przy 0,03 najgorszy krok ma błąd 0,025, więc zmiana bywa widoczna. Przy 0,001 koszt rośnie o ~20%.
+Przebieg nie jest przy tym zaburzany. 0,01 to najluźniejsza zmierzona tolerancja, przy której błąd ani razu nie przekroczył kroku mapy kolorów
+(max 0,0095, czyli 0,4 kroku; 95% kroków poniżej 0,0084). Dywergencja po projekcji wynosi wtedy max $1{,}2\cdot10^{-3}\ U/\Delta x$. Średnio ~2 iteracje na podkrok.
+Przy 0,03 najgorszy krok ma błąd 0,025, czyli ponad krok, więc zmiana bywa widoczna, a oszczędność to tylko ~0,4 ms. Przy 0,001 koszt rośnie o ~20%.
 > [!TIP]
-> Gdyby zakres widoku $C_p$ miał być węższy niż $[-2, 2]$, tolerancję trzeba zmniejszyć proporcjonalnie.
+> Tolerancja jest dobrana do szerokości zakresu $C_p$, dlatego zakres jest stałą, a nie polem w inspektorze.
+> Węższy zakres wymagałby proporcjonalnie mniejszej tolerancji.
 
 Pozostałe stałe solvera również wynikają z pomiaru:
 
@@ -86,7 +87,7 @@ Pozostałe stałe solvera również wynikają z pomiaru:
 - **Gęstość** skraca się w obu widokach: $C_p = \dfrac{p}{\tfrac12 \rho U^2}$ i $|\mathbf{v}|/U$. Wpływa tylko na ciśnienie w Pa.
   Stała to $1{,}204\ \mathrm{kg/m^3}$ (20 °C, 101 325 Pa, $\rho = p/(RT)$).
 - **Lepkość** powietrza ($\nu = 1{,}506\cdot10^{-5}\ \mathrm{m^2/s}$, wzór Sutherlanda) zmienia pole $C_p$ o $1{,}7\cdot10^{-4}$ RMS (max $5{,}8\cdot10^{-4}$).
-  To $90\times$ mniej niż krok mapy kolorów i $10\times$ mniej niż błąd samego solvera przy domyślnej tolerancji. $C_d$, RMS $C_l$ i $St$ są identyczne jak przy $\nu = 0$.
+  To $140\times$ mniej niż krok mapy kolorów i $10\times$ mniej niż błąd samego solvera przy domyślnej tolerancji. $C_d$, RMS $C_l$ i $St$ są identyczne jak przy $\nu = 0$.
   Widoczny wpływ pojawia się dopiero od $\nu \approx 10^{-3}\ \mathrm{m^2/s}$, czyli tam, gdzie zaczyna dominować lepkość numeryczna adwekcji.
   Przy tej siatce lepkość powietrza jest od niej mniejsza o dwa rzędy wielkości.
 - **Temperatura** zmienia ν o ±20% w zakresie 0…50 °C, a gęstość i tak się skraca. Suwak temperatury nie zmieniłby więc niczego na ekranie.
@@ -124,10 +125,32 @@ między klatkami. Przy małych prędkościach obraz odświeżałby się wtedy rz
 
 - **Wylot:** błąd średniego Cp w widocznym obszarze zależy od długości marginesu w metrach, a nie od liczby komórek.
   Krzywe dla $256 \times 144$ i $128 \times 72$ pokrywają się w jednostkach wysokości tunelu. Stare 24 komórki (0,17 wysokości przy $256 \times 144$)
-  dawały 0,041 RMS, czyli 2,6 kroku mapy kolorów. Nowa wartość to **0,5 wysokości tunelu** (72 komórki przy $256 \times 144$):
+  dawały 0,041 RMS, czyli 1,8 kroku mapy kolorów. Nowa wartość to **0,5 wysokości tunelu** (72 komórki przy $256 \times 144$):
   0,005 RMS przy $256 \times 144$ i 0,004 przy $128 \times 72$. Kosztuje +17% komórek.
 - **Wlot:** 0, 4 i 16 komórek różnią się od 64 o najwyżej 0,001 RMS. Zostaje 4.
 - **Ściany:** 1 rząd. Rząd 0 i ostatni to ściana tunelu, więc ten margines tylko chowa ją za krawędzią ekranu. To kwestia definicji tunelu, nie dokładności.
+
+### Zakresy widoku
+
+Zakres ma objąć wszystkie wartości, które realnie występują, i nie marnować kolorów na te, które nie występują.
+Pomiar: pola w widocznym obszarze (komórki płynu) w $t^* = 8$, $t^* = 100$ i średnie $t^* = 40\ldots100$, dla walca
+przy $U = 1, 5, 20\ \mathrm{m/s}$ i dla płytki (pionowa, wysokość $D$, grubość 2 komórek).
+
+| | walec | płytka |
+|---|:---:|:---:|
+| max $C_p$ | 0,96–0,97 | 0,98 |
+| min $C_p$ | −2,80 … −3,14 | −4,66 … −4,80 |
+| max $\lvert\mathbf{v}\rvert/U$ | 1,60–1,93 | 2,16–2,44 |
+| komórki z $C_p < -2$ (stary zakres) | 2–34% | 34–46% |
+| komórki z $C_p < -3$ | 0–1,6% | 19–39% |
+
+- **Ciśnienie $[-5, 1]$.** $C_p$ nie przekracza 1 (punkt spiętrzenia, ciśnienie odniesienia na wlocie) w żadnym przebiegu,
+  więc stary zakres $[-2, 2]$ marnował prawie połowę kolorów. Ssanie sięga −4,8 za płytką, a za nią na ekranie jest cały ślad:
+  przy $[-2, 2]$ 46% pola płytki miało jeden, nasycony kolor, a przy $[-3, 1]$ nadal 39%. Przecięcia modeli 3D to częściej
+  ciała tępe jak płytka niż opływowe jak walec. $[-5, 1]$ nie obcina niczego w żadnym przebiegu.
+  Szerokość 6 zamiast 4 powiększa krok mapy kolorów z 0,0156 do 0,0234, a tolerancja 0,01 nadal mieści się w nim z zapasem.
+- **Prędkość $[0, 2{,}5]$.** Max $2{,}44\,U$ (płytka). Ten sam zakres co ciśnienie, przeliczony z równania Bernoulliego:
+  $C_p = 1 - (\lvert\mathbf{v}\rvert/U)^2$ daje dla $2{,}5\,U$ wartość $-5{,}25$. Środek mapy (biały) to prędkość napływu.
 
 ### Pola i siły: stara i nowa wersja
 
@@ -152,4 +175,5 @@ Pasy wirowości przy górnej i dolnej ścianie w starej wersji to warstwa przyś
 
 - Czas mierzony w `mono.exe` z Unity poza edytorem. W edytorze i w buildzie Windows (Mono) powinien być zbliżony. Build Linux (IL2CPP) nie był mierzony.
 - Jedna geometria (walec, 25% wysokości tunelu) i płytka. Większy obiekt ma dłuższy ślad i może potrzebować dłuższego wylotu.
+- Zakresy widoku zmierzone dla walca i płytki o blokadzie 25%. Obiekt zajmujący większą część tunelu może przekroczyć $C_p = -5$; poniżej kolor jest nasycony.
 - Ciśnienie w multigridzie ma sprawdzoną zbieżność dla tej geometrii i siatek $128 \times 72 \ldots 512 \times 288$. Obiekty z zamkniętymi pustymi wnętrzami (płyn otoczony ciałem stałym) nie były testowane.

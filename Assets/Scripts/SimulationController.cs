@@ -9,8 +9,6 @@ public class SimulationController : MonoBehaviour
     [SerializeField] private SlicerController _slicerController;
     [SerializeField, Min(1)] private Vector2Int _simulationGridSize = new(128, 72);
     [SerializeField] private SimParams _simulationParams = new();
-    [SerializeField] private Vector2 _pressureRange = new(-2f, 2f); // zakres Cp
-    [SerializeField] private Vector2 _speedRange = new(0f, 2f); // zakres |v| / prędkość napływu
     [SerializeField] private bool _smoothing = false;
     [SerializeField, Tooltip("Środek gradientu = Cp 0 (ciśnienie) albo prędkość napływu, połówki rozciągane na zakres")] private Gradient _pressureColors = DivergingGradient();
     [SerializeField] private FieldView _viewMode = FieldView.Pressure;
@@ -23,6 +21,11 @@ public class SimulationController : MonoBehaviour
     private const int MarginInlet = 4;                  // wlot: 0-16 komórek nie zmienia wyniku
     private const float MarginOutletHeights = 0.5f;     // wylot, w wysokościach tunelu: błąd zależy od odległości, nie od liczby komórek
     private const int MarginWall = 1;                   // rząd 0 i ostatni to ściana tunelu, 1 chowa ją za ekranem
+
+    // Zakresy widoku (pomiary w Benchmarks/README.md). Stałe, bo FluidSim2D.PressureTolerance
+    // jest dobrana do kroku mapy kolorów = szerokość zakresu Cp / 256.
+    private static readonly Vector2 PressureRange = new(-5f, 1f); // Cp: 1 = punkt spiętrzenia, -5 = najsilniejsze ssanie
+    private static readonly Vector2 SpeedRange = new(0f, 2.5f);   // |v| / napływ; z Bernoulliego Cp = 1 - 2,5^2 ≈ -5
 
     // Symulacja należy do wątku symulacji. Wątek główny czyta tylko niezmienne Width/Height/CellSize,
     // a resztę przekazuje przez _commands (wejście) i _readyFrame (wyjście).
@@ -113,7 +116,7 @@ public class SimulationController : MonoBehaviour
     {
         if (_colorMap != null) Destroy(_colorMap);
         bool speed = _viewMode == FieldView.Speed;
-        var range = speed ? _speedRange : _pressureRange;
+        var range = speed ? SpeedRange : PressureRange;
         // Środek gradientu = przepływ niezakłócony: Cp 0 albo |v| = napływ.
         _colorMap = BakeGradient(_pressureColors, Mathf.InverseLerp(range.x, range.y, speed ? 1f : 0f));
         _material.SetInteger("_View", (int)_viewMode);
