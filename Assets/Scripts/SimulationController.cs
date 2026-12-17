@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Threading;
 using UnityEngine;
 
 public enum FieldView { Pressure, Speed }
@@ -8,17 +10,29 @@ public class SimulationController : MonoBehaviour
     [SerializeField, Min(1)] private Vector2Int _simulationGridSize = new(128, 72);
     [SerializeField, Min(0)] private int _marginInlet = 4;       // komórki poza ekranem z lewej
     [SerializeField, Min(0)] private int _marginOutlet = 24;     // z prawej (bufor wylotu)
-    [SerializeField, Min(0)] private int _marginWall = 1;        // u góry i u dołu
+    [SerializeField, Min(1)] private int _marginWall = 1;        // u góry i u dołu; rząd 0 i ostatni to ściana tunelu, więc min. 1 chowa ją za ekranem
     [SerializeField] private SimParams _simulationParams = new();
     [SerializeField] private Vector2 _pressureRange = new(-2f, 2f); // zakres Cp
+    [SerializeField] private Vector2 _speedRange = new(0f, 2f); // zakres |v| / prędkość napływu
     [SerializeField] private bool _smoothing = false;
-    [SerializeField, Tooltip("Środek gradientu = Cp 0, połówki rozciągane na zakres")] private Gradient _pressureColors = DivergingGradient();
+    [SerializeField, Tooltip("Środek gradientu = Cp 0 (ciśnienie) albo prędkość napływu, połówki rozciągane na zakres")] private Gradient _pressureColors = DivergingGradient();
     [SerializeField] private FieldView _viewMode = FieldView.Pressure;
 
     private const float GridAspect = 16f / 9f;
     private const float TunnelHeight = 10f;
+    private const float MinStepInterval = 1f / 120f; // szybka symulacja nie zajmuje całego rdzenia
 
-    public FluidSim2D Sim { get; private set; }
+    // Symulacja należy do wątku symulacji. Wątek główny czyta tylko niezmienne Width/Height/CellSize,
+    // a resztę przekazuje przez _commands (wejście) i _readyFrame (wyjście).
+    private FluidSim2D _sim;
+    private Thread _simThread;
+    private volatile bool _stopSim;
+    private ConcurrentQueue<System.Action<FluidSim2D>> _commands = new();
+
+    private readonly object _frameLock = new();
+    private Vector4[] _readyFrame;  // pod _frameLock
+    private SimParams _readyParams; // parametry, z którymi policzono _readyFrame (do Cp)
+    private volatile bool _hasNewFrame; // zapis pod _frameLock; wątek symulacji czeka, aż Update odbierze klatkę
 
     private Texture2D _fieldTex, _colorMap;
     private Material _material;
@@ -28,8 +42,18 @@ public class SimulationController : MonoBehaviour
     private Vector2Int _prevGridSize;
 
     void Awake() => Rebuild();
-    void OnEnable() => _slicerController.SectionChanged += RasterizeObstacle;
-    void OnDisable() => _slicerController.SectionChanged -= RasterizeObstacle;
+
+    void OnEnable()
+    {
+        _slicerController.SectionChanged += RasterizeObstacle;
+        if (_sim != null) StartSimThread();
+    }
+
+    void OnDisable()
+    {
+        _slicerController.SectionChanged -= RasterizeObstacle;
+        StopSimThread(); // wyjście z Play Mode nie zabija wątków
+    }
 
     void OnValidate()
     {
@@ -47,48 +71,61 @@ public class SimulationController : MonoBehaviour
     public void Rebuild()
     {
         var grid = (_tunnelMaterial, _simulationGridSize, _marginInlet, _marginOutlet, _marginWall);
-        if (Sim == null || grid != _builtGrid)
+        if (_sim == null || grid != _builtGrid)
         {
             BuildGrid();
             RasterizeObstacle();
         }
         _builtGrid = grid;
+        var p = _simulationParams.Clone(); // kopia: UI i inspektor nie zmieniają obiektu czytanego w trakcie kroku
+        _commands.Enqueue(s => s.Params = p);
         ApplyDisplay();
+        if (isActiveAndEnabled) StartSimThread();
     }
 
     void BuildGrid()
     {
+        StopSimThread();
+        _commands = new(); // stare polecenia (np. maska w starym rozmiarze) nie trafią do nowej siatki
         DestroyGrid();
         float cellSize = TunnelHeight / _simulationGridSize.y;
         SetupCamera(Camera.main, TunnelHeight);
 
-        Sim = new FluidSim2D(_marginInlet + _simulationGridSize.x + _marginOutlet, _simulationGridSize.y + 2 * _marginWall, cellSize) { Params = _simulationParams };
-        _fieldTex = new Texture2D(Sim.Width, Sim.Height, TextureFormat.RGBAFloat, false) { wrapMode = TextureWrapMode.Clamp };
+        _sim = new FluidSim2D(_marginInlet + _simulationGridSize.x + _marginOutlet, _simulationGridSize.y + 2 * _marginWall, cellSize);
+        _fieldTex = new Texture2D(_sim.Width, _sim.Height, TextureFormat.RGBAFloat, false) { wrapMode = TextureWrapMode.Clamp };
+        _readyFrame = new Vector4[_sim.Width * _sim.Height];
+        Pack(_sim, _readyFrame); // pierwsza klatka od razu, wątek jeszcze nie działa
+        _readyParams = _simulationParams;
+        _hasNewFrame = true;
 
         _quad = CreateQuad(new Vector2(cellSize * _simulationGridSize.x, TunnelHeight), _tunnelMaterial);
         _material = _quad.GetComponent<MeshRenderer>().material;
         _material.SetTexture("_FieldTex", _fieldTex);
         _material.SetVector("_VisibleST", new Vector4(
-            (float)_simulationGridSize.x / Sim.Width, (float)_simulationGridSize.y / Sim.Height,
-            (float)_marginInlet / Sim.Width, (float)_marginWall / Sim.Height));
+            (float)_simulationGridSize.x / _sim.Width, (float)_simulationGridSize.y / _sim.Height,
+            (float)_marginInlet / _sim.Width, (float)_marginWall / _sim.Height));
     }
 
     void ApplyDisplay()
     {
         if (_colorMap != null) Destroy(_colorMap);
-        _colorMap = BakeGradient(_pressureColors, Mathf.InverseLerp(_pressureRange.x, _pressureRange.y, 0f));
+        bool speed = _viewMode == FieldView.Speed;
+        var range = speed ? _speedRange : _pressureRange;
+        // Środek gradientu = przepływ niezakłócony: Cp 0 albo |v| = napływ.
+        _colorMap = BakeGradient(_pressureColors, Mathf.InverseLerp(range.x, range.y, speed ? 1f : 0f));
         _material.SetInteger("_View", (int)_viewMode);
         _material.SetTexture("_ColorMap", _colorMap);
-        _material.SetVector("_Range", _pressureRange);
+        _material.SetVector("_Range", range);
     }
 
     void RasterizeObstacle()
     {
         var contours = _slicerController.CurrentSection.Contours;
         if (contours == null) return;
-        float c = Sim.CellSize / _slicerController.SliceObjectScale();
-        var area = new Rect((-_simulationGridSize.x / 2f - _marginInlet) * c, (-_simulationGridSize.y / 2f - _marginWall) * c, Sim.Width * c, Sim.Height * c);
-        Sim.SetObstacle(SectionRasterizer.Rasterize(contours, area, Sim.Width, Sim.Height));
+        float c = _sim.CellSize / _slicerController.SliceObjectScale();
+        var area = new Rect((-_simulationGridSize.x / 2f - _marginInlet) * c, (-_simulationGridSize.y / 2f - _marginWall) * c, _sim.Width * c, _sim.Height * c);
+        var mask = SectionRasterizer.Rasterize(contours, area, _sim.Width, _sim.Height); // nowa tablica co wywołanie, więc bezpieczna do przekazania
+        _commands.Enqueue(s => s.SetObstacle(mask));
     }
 
     void DestroyGrid()
@@ -105,17 +142,81 @@ public class SimulationController : MonoBehaviour
             _dirty = false;
             Rebuild();
         }
-        Sim.Step(Time.deltaTime);
-        _material.SetFloat("_Inflow", Sim.Params.InflowSpeed);
-        _material.SetFloat("_Density", Sim.Params.Density);
         _material.SetInteger("_Smooth", _smoothing ? 1 : 0);
-        Upload(Sim, _fieldTex);
+        UploadReadyFrame();
     }
 
     void OnDestroy()
     {
+        StopSimThread();
         DestroyGrid();
         if (_colorMap != null) Destroy(_colorMap);
+    }
+
+    void StartSimThread()
+    {
+        if (_simThread is { IsAlive: true }) return;
+        _stopSim = false;
+        var sim = _sim;
+        var commands = _commands;
+        _simThread = new Thread(() => SimLoop(sim, commands)) { IsBackground = true, Name = "FluidSim2D" };
+        _simThread.Start();
+    }
+
+    // Czeka najwyżej jeden krok symulacji: tyle, ile dziś trwa każda klatka.
+    void StopSimThread()
+    {
+        if (_simThread == null) return;
+        _stopSim = true;
+        _simThread.Join();
+        _simThread = null;
+    }
+
+    // Wątek symulacji. Bez API Unity poza Mathf/Debug.
+    void SimLoop(FluidSim2D sim, ConcurrentQueue<System.Action<FluidSim2D>> commands)
+    {
+        var back = new Vector4[sim.Width * sim.Height];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            while (!_stopSim)
+            {
+                while (commands.TryDequeue(out var command)) command(sim); // tylko między krokami
+                float dt = (float)clock.Elapsed.TotalSeconds;
+                if (dt < MinStepInterval || _hasNewFrame) // pauza Edytora / brak fokusu: Update nie odbiera klatek, więc symulacja stoi
+                {
+                    Thread.Sleep(1);
+                    continue;
+                }
+                clock.Restart();
+                sim.Step(dt); // dt > MaxFrameTime przycina Step: wolna symulacja płynie wolniej niż czas rzeczywisty
+                Pack(sim, back);
+                lock (_frameLock)
+                {
+                    (back, _readyFrame) = (_readyFrame, back);
+                    _readyParams = sim.Params;
+                    _hasNewFrame = true;
+                }
+            }
+        }
+        catch (System.Exception e)
+        {
+            // wyjątek na własnym wątku inaczej kończy go po cichu; Rebuild uruchomi wątek ponownie
+            Debug.LogException(e);
+        }
+    }
+
+    void UploadReadyFrame()
+    {
+        lock (_frameLock)
+        {
+            if (!_hasNewFrame) return;
+            _hasNewFrame = false;
+            _fieldTex.GetPixelData<Vector4>(0).CopyFrom(_readyFrame);
+            _material.SetFloat("_Inflow", _readyParams.InflowSpeed);
+            _material.SetFloat("_Density", _readyParams.Density);
+        }
+        _fieldTex.Apply(false);
     }
 
     // shortcut: zakłada aspekt ekranu = aspekt siatki (16:9)
@@ -137,19 +238,17 @@ public class SimulationController : MonoBehaviour
         return go;
     }
 
-    static void Upload(FluidSim2D sim, Texture2D tex)
+    static void Pack(FluidSim2D sim, Vector4[] px)
     {
-        var px = tex.GetPixelData<Vector4>(0);
         for (int y = 0; y < sim.Height; y++)
             for (int x = 0; x < sim.Width; x++)
             {
                 int i = x + y * sim.Width;
                 px[i] = new Vector4(sim.VelocityX[i], sim.VelocityY[i], sim.Pressure[i], sim.Solid[x, y] ? 1f : 0f);
             }
-        tex.Apply(false);
     }
 
-    // zero = pozycja Cp 0 w zakresie (0..1); trafia na środek gradientu.
+    // zero = pozycja przepływu niezakłóconego w zakresie (0..1); trafia na środek gradientu.
     static Texture2D BakeGradient(Gradient g, float zero)
     {
         var tex = new Texture2D(256, 1, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };

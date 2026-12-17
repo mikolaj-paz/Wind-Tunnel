@@ -15,6 +15,8 @@ public class SimParams
 
     [Min(20)]
     public int PressureIterations = 30;
+
+    public SimParams Clone() => (SimParams)MemberwiseClone();
 }
 
 public class FluidSim2D
@@ -47,9 +49,15 @@ public class FluidSim2D
 
     // Ciśnienie kinematyczne phi = p / rho.
     private float[] phi;
-    private float[] phiNext;
 
     private float[] divergence;
+
+    // Maski liczone raz w SetObstacle. Rzędy y=0 i y=Height-1 to ściana tunelu.
+    private bool[] fluid;
+    private bool[] uBlocked;
+    private bool[] vBlocked;
+
+    private const float SorOmega = 1.8f;
 
     private const float MaxSubstep = 0.01f;
     private const float MaxFrameTime = 0.05f;
@@ -80,9 +88,13 @@ public class FluidSim2D
         vTemp = new float[v.Length];
 
         phi = new float[cellCount];
-        phiNext = new float[cellCount];
 
         divergence = new float[cellCount];
+
+        fluid = new bool[cellCount];
+        uBlocked = new bool[u.Length];
+        vBlocked = new bool[v.Length];
+        BuildMasks();
 
         Reset();
     }
@@ -108,7 +120,7 @@ public class FluidSim2D
                x < Width &&
                y >= 0 &&
                y < Height &&
-               !Solid[x, y];
+               fluid[CellIndex(x, y)];
     }
 
     // ============================================================
@@ -134,6 +146,7 @@ public class FluidSim2D
             }
         }
 
+        BuildMasks();
         EnforceSolidFaces();
         ExportCellFields();
     }
@@ -150,7 +163,6 @@ public class FluidSim2D
         System.Array.Clear(vTemp, 0, vTemp.Length);
 
         System.Array.Clear(phi, 0, phi.Length);
-        System.Array.Clear(phiNext, 0, phiNext.Length);
         System.Array.Clear(divergence, 0, divergence.Length);
 
         System.Array.Clear(VelocityX, 0, VelocityX.Length);
@@ -166,12 +178,18 @@ public class FluidSim2D
         if (frameDt <= 0f)
             return;
 
+        // Podkrok: powietrze przechodzi najwyżej ~1 komórkę (CFL ≈ 1 względem napływu).
+        // Większy skok wciąga do przepływu prędkość ścian i przeskakuje przeszkody.
+        float maxSubstep = Mathf.Min(
+            MaxSubstep,
+            CellSize / Mathf.Max(0.01f, Params.InflowSpeed));
+
         // Ograniczenie czasu pojedynczej aktualizacji.
         float totalDt = Mathf.Min(frameDt, MaxFrameTime);
 
         int substeps = Mathf.Max(
             1,
-            Mathf.CeilToInt(totalDt / MaxSubstep));
+            Mathf.CeilToInt(totalDt / maxSubstep));
 
         float dt = totalDt / substeps;
 
@@ -190,13 +208,11 @@ public class FluidSim2D
         float density = Mathf.Max(0.0001f, Params.Density);
 
         ApplyBoundary(inflow);
-        EnforceSolidFaces();
 
         // 1. Adwekcja.
         AdvectVelocity(dt);
 
         ApplyBoundary(inflow);
-        EnforceSolidFaces();
 
         // 2. Dyfuzja lepkościowa.
         if (viscosity > 0f)
@@ -204,14 +220,11 @@ public class FluidSim2D
             DiffuseVelocity(dt, viscosity, inflow);
 
             ApplyBoundary(inflow);
-            EnforceSolidFaces();
         }
 
-        // 3. Projekcja ciśnienia.
+        // 3. Projekcja ciśnienia. Bez ApplyBoundary po niej:
+        // nadpisanie wylotu u[Width] zepsułoby zerową dywergencję ostatniej kolumny.
         Project(dt, density, inflow);
-
-        ApplyBoundary(inflow);
-        EnforceSolidFaces();
     }
 
     // ============================================================
@@ -230,20 +243,6 @@ public class FluidSim2D
                 IsFluid(0, y) ? inflow : 0f;
         }
 
-        // Górna i dolna ściana tunelu.
-        for (int x = 0; x < Width; x++)
-        {
-            v[VIndex(x, 0)] = 0f;
-            v[VIndex(x, Height)] = 0f;
-        }
-
-        // Przybliżony warunek no-slip na ścianach.
-        for (int x = 0; x <= Width; x++)
-        {
-            u[UIndex(x, 0)] = 0f;
-            u[UIndex(x, Height - 1)] = 0f;
-        }
-
         // Wylot: zerowy gradient prędkości.
         for (int y = 0; y < Height; y++)
         {
@@ -253,55 +252,44 @@ public class FluidSim2D
                     : 0f;
         }
 
+        // Ściany tunelu i przeszkody (z masek).
         EnforceSolidFaces();
     }
 
-    private bool IsUBlocked(int x, int y)
+    // Rzędy brzegowe są ścianą, a nie płynem z wymuszonym u=0:
+    // inaczej po projekcji zostaje w nich niezerowa dywergencja.
+    private void BuildMasks()
     {
-        if (x < 0 || x > Width || y < 0 || y >= Height)
-            return true;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+                fluid[CellIndex(x, y)] = !Solid[x, y] && y > 0 && y < Height - 1;
 
-        if (x == 0)
-            return Solid[0, y];
+        // Ściana wlotu/wylotu zależy tylko od komórki obok niej.
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x <= Width; x++)
+                uBlocked[UIndex(x, y)] =
+                    !IsFluid(Mathf.Max(x - 1, 0), y) ||
+                    !IsFluid(Mathf.Min(x, Width - 1), y);
 
-        if (x == Width)
-            return Solid[Width - 1, y];
-
-        return Solid[x - 1, y] || Solid[x, y];
+        for (int y = 0; y <= Height; y++)
+            for (int x = 0; x < Width; x++)
+                vBlocked[VIndex(x, y)] =
+                    !IsFluid(x, y - 1) ||
+                    !IsFluid(x, y);
     }
 
-    private bool IsVBlocked(int x, int y)
-    {
-        if (x < 0 || x >= Width || y < 0 || y > Height)
-            return true;
+    // Wywołujący sprawdzają zakres sami.
+    private bool IsUBlocked(int x, int y) => uBlocked[UIndex(x, y)];
 
-        if (y == 0 || y == Height)
-            return true;
-
-        return Solid[x, y - 1] || Solid[x, y];
-    }
+    private bool IsVBlocked(int x, int y) => vBlocked[VIndex(x, y)];
 
     private void EnforceSolidFaces()
     {
-        // Prędkość normalna do pionowych powierzchni.
-        for (int y = 0; y < Height; y++)
-        {
-            for (int x = 0; x <= Width; x++)
-            {
-                if (IsUBlocked(x, y))
-                    u[UIndex(x, y)] = 0f;
-            }
-        }
+        for (int i = 0; i < u.Length; i++)
+            if (uBlocked[i]) u[i] = 0f;
 
-        // Prędkość normalna do poziomych powierzchni.
-        for (int y = 0; y <= Height; y++)
-        {
-            for (int x = 0; x < Width; x++)
-            {
-                if (IsVBlocked(x, y))
-                    v[VIndex(x, y)] = 0f;
-            }
-        }
+        for (int i = 0; i < v.Length; i++)
+            if (vBlocked[i]) v[i] = 0f;
     }
 
     // ============================================================
@@ -415,7 +403,8 @@ public class FluidSim2D
     private float BilinearU(float[] field, float x, float y)
     {
         x = Mathf.Clamp(x, 0f, Width);
-        y = Mathf.Clamp(y, 0f, Height - 1f);
+        // Tylko rzędy płynu (bez ścian, gdzie u = 0): ściana tunelu nie hamuje przepływu (free-slip).
+        y = Mathf.Clamp(y, 1f, Height - 2f);
 
         int x0 = Mathf.Clamp(Mathf.FloorToInt(x), 0, Width);
         int y0 = Mathf.Clamp(Mathf.FloorToInt(y), 0, Height - 1);
@@ -498,9 +487,7 @@ public class FluidSim2D
 
                     if (IsUBlocked(x, y) ||
                         x == 0 ||
-                        x == Width ||
-                        y == 0 ||
-                        y == Height - 1)
+                        x == Width)
                     {
                         uTemp[i] = 0f;
                         continue;
@@ -517,11 +504,13 @@ public class FluidSim2D
                 }
             }
 
-            // Zachowanie zadanego napływu.
+            // Zachowanie zadanego napływu; wylot z zerowym gradientem, nie ściana.
             for (int y = 0; y < Height; y++)
             {
                 uTemp[UIndex(0, y)] =
                     IsFluid(0, y) ? inflow : 0f;
+
+                uTemp[UIndex(Width, y)] = uTemp[UIndex(Width - 1, y)];
             }
 
             System.Array.Copy(uTemp, u, u.Length);
@@ -538,9 +527,7 @@ public class FluidSim2D
                 {
                     int i = VIndex(x, y);
 
-                    if (IsVBlocked(x, y) ||
-                        y == 0 ||
-                        y == Height)
+                    if (IsVBlocked(x, y))
                     {
                         vTemp[i] = 0f;
                         continue;
@@ -559,8 +546,6 @@ public class FluidSim2D
 
             System.Array.Copy(vTemp, v, v.Length);
         }
-
-        ApplyBoundary(inflow);
     }
 
     private float GetUNeighbor(int x, int y)
@@ -576,6 +561,10 @@ public class FluidSim2D
 
     private float GetVNeighbor(int x, int y)
     {
+        // Wylot: zerowy gradient zamiast v = 0.
+        if (x == Width)
+            x = Width - 1;
+
         if (x < 0 || x >= Width || y < 0 || y > Height)
             return 0f;
 
@@ -594,8 +583,9 @@ public class FluidSim2D
         float invDx = 1f / CellSize;
         float dx2 = CellSize * CellSize;
 
+        // Start od zera, nie od poprzedniego phi: przy stałej, małej liczbie iteracji
+        // gładki błąd phi wraca w kolejnym kroku ~2x większy i symulacja się rozbiega.
         System.Array.Clear(phi, 0, phi.Length);
-        System.Array.Clear(phiNext, 0, phiNext.Length);
 
         // Obliczenie dywergencji pola prędkości.
         for (int y = 0; y < Height; y++)
@@ -604,7 +594,7 @@ public class FluidSim2D
             {
                 int i = CellIndex(x, y);
 
-                if (Solid[x, y])
+                if (!fluid[i])
                 {
                     divergence[i] = 0f;
                     continue;
@@ -627,6 +617,9 @@ public class FluidSim2D
         //
         // Ściany i przeszkody: warunek Neumanna.
         // Wylot: phi = 0.
+        //
+        // SOR red-black: najpierw pola "czarne" szachownicy, potem "czerwone".
+        // Zwykłe przejście od dołu przekrzywiało niezbieżny wynik w pionie.
 
         int iterations = Mathf.Clamp(
             Params.PressureIterations,
@@ -636,56 +629,55 @@ public class FluidSim2D
         for (int iteration = 0;
              iteration < iterations;
              iteration++)
-        {
-            for (int y = 0; y < Height; y++)
+            for (int color = 0; color < 2; color++)
             {
-                for (int x = 0; x < Width; x++)
+                for (int y = 0; y < Height; y++)
                 {
-                    int i = CellIndex(x, y);
-
-                    if (Solid[x, y])
+                    for (int x = (y + color) & 1; x < Width; x += 2)
                     {
-                        phiNext[i] = 0f;
-                        continue;
-                    }
+                        int i = CellIndex(x, y);
 
-                    float sum = 0f;
-                    int count = 0;
+                        if (!fluid[i])
+                        {
+                            phi[i] = 0f;
+                            continue;
+                        }
 
-                    AddPressureNeighbor(
-                        x - 1, y, ref sum, ref count);
+                        float sum = 0f;
+                        int count = 0;
 
-                    AddPressureNeighbor(
-                        x + 1, y, ref sum, ref count);
+                        AddPressureNeighbor(
+                            x - 1, y, ref sum, ref count);
 
-                    AddPressureNeighbor(
-                        x, y - 1, ref sum, ref count);
+                        AddPressureNeighbor(
+                            x + 1, y, ref sum, ref count);
 
-                    AddPressureNeighbor(
-                        x, y + 1, ref sum, ref count);
+                        AddPressureNeighbor(
+                            x, y - 1, ref sum, ref count);
 
-                    // Prawa krawędź: ciśnienie odniesienia równe zero.
-                    if (x == Width - 1)
-                        count++;
+                        AddPressureNeighbor(
+                            x, y + 1, ref sum, ref count);
 
-                    if (count == 0)
-                    {
-                        phiNext[i] = 0f;
-                    }
-                    else
-                    {
-                        float rhs = divergence[i] * dx2 / dt;
+                        // Prawa krawędź: ciśnienie odniesienia równe zero.
+                        if (x == Width - 1)
+                            count++;
 
-                        phiNext[i] =
-                            (sum - rhs) / count;
+                        if (count == 0)
+                        {
+                            phi[i] = 0f;
+                        }
+                        else
+                        {
+                            float rhs = divergence[i] * dx2 / dt;
+
+                            float gaussSeidel =
+                                (sum - rhs) / count;
+
+                            phi[i] += SorOmega * (gaussSeidel - phi[i]);
+                        }
                     }
                 }
             }
-
-            float[] temp = phi;
-            phi = phiNext;
-            phiNext = temp;
-        }
 
         // Korekta prędkości poziomej.
         for (int y = 0; y < Height; y++)
@@ -744,19 +736,25 @@ public class FluidSim2D
             }
         }
 
-        ApplyBoundary(inflow);
-        EnforceSolidFaces();
+        // Bez ApplyBoundary: kopia u[Width] = u[Width-1] nadpisałaby
+        // skorygowany wylot i ostatnia kolumna miałaby dywergencję != 0.
 
-        // Ciśnienie fizyczne p = rho * phi.
+        // Ciśnienie fizyczne p = rho * (phi - phi wlotu): p = 0 na wlocie, żeby Cp było liczone od napływu.
+        float inletSum = 0f;
+        int inletCount = 0;
+        for (int y = 0; y < Height; y++)
+            AddPressureNeighbor(0, y, ref inletSum, ref inletCount);
+        float inletPhi = inletCount > 0 ? inletSum / inletCount : 0f;
+
         for (int y = 0; y < Height; y++)
         {
             for (int x = 0; x < Width; x++)
             {
                 int i = CellIndex(x, y);
 
-                Pressure[i] = Solid[x, y]
-                    ? 0f
-                    : density * phi[i];
+                Pressure[i] = fluid[i]
+                    ? density * (phi[i] - inletPhi)
+                    : 0f;
             }
         }
     }
@@ -772,6 +770,19 @@ public class FluidSim2D
 
         sum += phi[CellIndex(x, y)];
         count++;
+    }
+
+    // Największa |dywergencja| w komórkach płynu, 1/s. Po kroku powinna być bliska zera.
+    public float MaxDivergence()
+    {
+        float max = 0f;
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+                if (fluid[CellIndex(x, y)])
+                    max = Mathf.Max(max, Mathf.Abs(
+                        u[UIndex(x + 1, y)] - u[UIndex(x, y)] +
+                        v[VIndex(x, y + 1)] - v[VIndex(x, y)]) / CellSize);
+        return max;
     }
 
     private void ExportCellFields()
