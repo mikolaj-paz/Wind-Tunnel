@@ -167,7 +167,7 @@ MonoBehaviour:
   _slicerController: {fileID: 1381238161}
   _simulationGridSize: {x: 256, y: 144}
   _simulationParams:
-    InflowSpeed: 5
+    InflowSpeed: 30
   _smoothing: 1
   _pressureColors:
     serializedVersion: 2
