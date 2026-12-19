@@ -12,6 +12,7 @@ public static class FluidSim2DSelfCheck
     {
         CheckEmptyTunnel();
         CheckBox();
+        CheckBlocked();
         Debug.Log("FluidSim2D self-check done");
     }
 
@@ -42,6 +43,27 @@ public static class FluidSim2DSelfCheck
         float div = sim.MaxDivergence() * Cell / Inflow;
         float front = Cp(sim, 20 + 12 * W);
         Debug.Assert(div < 1e-2f && front > 0.6f && front < 1.1f, $"box: div {div}, Cp front {front}");
+    }
+
+    // Napływ bez drogi do wylotu: symulacja wstrzymana (bez tego prędkości rosną do NaN i adwekcja rzuca wyjątek),
+    // a po usunięciu przeszkody rusza dalej.
+    static void CheckBlocked()
+    {
+        var wall = new bool[W, H]; // przegroda na całą wysokość
+        for (int y = 0; y < H; y++) wall[30, y] = true;
+
+        var cup = new bool[W, H]; // kieszeń otwarta tylko na wlot; tunel obok niej drożny
+        for (int x = 0; x <= 10; x++) cup[x, 5] = cup[x, 15] = true;
+        for (int y = 5; y <= 15; y++) cup[10, y] = true;
+
+        bool cupBlocked = Settle(cup).Blocked;
+        var sim = Settle(wall);
+        bool wallBlocked = sim.Blocked;
+        sim.SetObstacle(new bool[W, H]);
+        for (int i = 0; i < 200; i++) sim.Step(1f / 60f);
+        float du = Mathf.Abs(sim.VelocityX[W / 2 + H / 2 * W] - Inflow) / Inflow;
+        Debug.Assert(wallBlocked && cupBlocked && !sim.Blocked && du < 1e-2f,
+            $"blocked: wall {wallBlocked}, cup {cupBlocked}, after unblock {sim.Blocked} |u-U|/U {du}");
     }
 
     static FluidSim2D Settle(bool[,] solid)

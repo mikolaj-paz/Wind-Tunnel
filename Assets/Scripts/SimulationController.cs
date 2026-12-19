@@ -38,6 +38,10 @@ public class SimulationController : MonoBehaviour
     private readonly object _frameLock = new();
     private Vector4[] _readyFrame;  // pod _frameLock
     private SimParams _readyParams; // parametry, z którymi policzono _readyFrame (do Cp)
+    private volatile bool _blocked; // FluidSim2D.Blocked z _readyFrame; zapis pod _frameLock, odczyt bez blokady
+
+    // Model zatyka tunel i symulacja stoi (FluidSim2D.Blocked z ostatniej klatki).
+    public bool Blocked => _blocked;
     private volatile bool _hasNewFrame; // zapis pod _frameLock; wątek symulacji czeka, aż Update odbierze klatkę
 
     private Texture2D _fieldTex, _colorMap;
@@ -205,6 +209,7 @@ public class SimulationController : MonoBehaviour
                 {
                     (back, _readyFrame) = (_readyFrame, back);
                     _readyParams = sim.Params;
+                    _blocked = sim.Blocked;
                     _hasNewFrame = true;
                 }
             }

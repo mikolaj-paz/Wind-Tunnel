@@ -32,6 +32,9 @@ public class FluidSim2D
 
     public bool[,] Solid { get; private set; }
 
+    // Przeszkoda odcina część wlotu od wylotu: Step nic nie robi, dopóki SetObstacle tego nie zmieni.
+    public bool Blocked { get; private set; }
+
     // Siatka MAC:
     // u - prędkość pozioma na pionowych ścianach komórek, indeks x + y * (Width + 1).
     // v - prędkość pionowa na poziomych ścianach komórek, indeks x + y * Width.
@@ -49,6 +52,10 @@ public class FluidSim2D
     private readonly bool[] obstacle;
     private readonly bool[] uBlocked;
     private readonly bool[] vBlocked;
+
+    // Robocze tablice InletCutOffFromOutlet: SetObstacle leci co klatkę przy przeciąganiu suwaków.
+    private readonly bool[] reached;
+    private readonly int[] stack; // każda komórka trafia na stos najwyżej raz
 
     public FluidSim2D(int width, int height, float cellSize)
     {
@@ -74,6 +81,8 @@ public class FluidSim2D
         obstacle = new bool[cellCount];
         uBlocked = new bool[u.Length];
         vBlocked = new bool[v.Length];
+        reached = new bool[cellCount];
+        stack = new int[cellCount];
         BuildMasks();
 
         Reset();
@@ -121,7 +130,7 @@ public class FluidSim2D
 
     public void Step(float frameDt)
     {
-        if (frameDt <= 0f)
+        if (frameDt <= 0f || Blocked)
             return;
 
         float inflow = Mathf.Max(0.01f, Params.InflowSpeed);
@@ -215,6 +224,43 @@ public class FluidSim2D
                 vBlocked[VIndex(x, y)] = !IsFluid(x, y - 1) || !IsFluid(x, y);
 
         Solver.Build(fluid);
+        Blocked = InletCutOffFromOutlet();
+    }
+
+    // Płyn z napływem, ale bez drogi do wylotu (jedyne miejsce z phi = 0), daje równanie ciśnienia bez rozwiązania:
+    // PCG się rozbiega, prędkości rosną do NaN, a NaN przechodzi przez przycinanie w adwekcji i daje indeks poza tablicą.
+    // Sprawdzana każda komórka wlotu osobno: kieszeń otwarta tylko na wlot wybucha tak samo jak zatkany tunel.
+    private bool InletCutOffFromOutlet()
+    {
+        System.Array.Clear(reached, 0, reached.Length);
+        int top = 0;
+
+        void Visit(int x, int y)
+        {
+            if (!IsFluid(x, y)) return;
+            int i = CellIndex(x, y);
+            if (reached[i]) return;
+            reached[i] = true;
+            stack[top++] = i;
+        }
+
+        for (int y = 0; y < Height; y++)
+            Visit(Width - 1, y);
+
+        while (top > 0)
+        {
+            int i = stack[--top];
+            int x = i % Width, y = i / Width;
+            Visit(x - 1, y);
+            Visit(x + 1, y);
+            Visit(x, y - 1);
+            Visit(x, y + 1);
+        }
+
+        for (int y = 0; y < Height; y++)
+            if (IsFluid(0, y) && !reached[CellIndex(0, y)])
+                return true;
+        return false;
     }
 
     private void EnforceSolidFaces()
