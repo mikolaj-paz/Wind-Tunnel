@@ -16,7 +16,7 @@ Każdą wartość wybrano z wykresu, a nie na oko. Porównanie dotyczy wersji sp
 
 ## Wyniki
 
-### Czas: $8\times$ szybciej na sekundę symulacji
+### Czas: $8{,}5\times$ szybciej na sekundę symulacji
 
 ![Rozkład czasu podkroku](charts/01_profile.png)
 
@@ -24,22 +24,61 @@ W starej wersji czas dzielił się mniej więcej po równo między adwekcję, dy
 
 Liczby w ms na podkrok: stara wersja na $284 \times 146$, nowa na $332 \times 146$ (o 17% więcej komórek przez dłuższy wylot).
 
-- **Dyfuzja** (38,7 → 0,5 ms): 30 iteracji Jacobiego zastąpiła jedna. Przy lepkości powietrza współczynnik
+- **Dyfuzja** (38,7 → 0,4 ms): 30 iteracji Jacobiego zastąpiła jedna. Przy lepkości powietrza współczynnik
   $a = \nu\,\Delta t/\Delta x^2 \approx 4\cdot10^{-5}$, więc jedna iteracja różni się od rozwiązania dokładnego o rząd $a^2$.
-- **Adwekcja** (28,5 → 9,2 ms): ten sam algorytm (śledzenie wstecz metodą midpoint, interpolacja dwuliniowa).
+- **Adwekcja** (28,4 → 9,0 ms): ten sam algorytm (śledzenie wstecz metodą midpoint, interpolacja dwuliniowa).
   Zmiany: bez wywołań `Mathf` w pętli, prędkość w punkcie startu brana wprost ze ścian zamiast interpolacji,
   maska przeszkody jako tablica 1D zamiast `bool[,]`, pominięte ściany wlotu i wylotu, które i tak nadpisują warunki brzegowe.
-- **Ciśnienie** (42,4 → 6,8 ms): inny solver, opisany niżej. Jest jednocześnie szybszy i dokładny.
+- **Ciśnienie** (42,3 → 6,6 ms): inny solver, opisany niżej. Jest jednocześnie szybszy i dokładny.
 
-Mimo większej siatki podkrok jest $6{,}6\times$ szybszy (109,7 → 16,6 ms).
+Mimo większej siatki podkrok jest $6{,}8\times$ szybszy (109,6 → 16,1 ms).
 Robi też mniej podkroków (80 zamiast 100 na sekundę przy U = 5 m/s, patrz CFL).
 
 ![Skalowanie](charts/02_scaling.png)
 
-Koszt nowej wersji rośnie liniowo z liczbą komórek (0,34 µs na komórkę, w starej 2,7–3,0 µs),
-bo średnia liczba iteracji solvera nie zależy od rozdzielczości (1,95–2,2 od $128 \times 72$ do $512 \times 288$).
-Przy siatce ze sceny jedna sekunda symulacji kosztuje 1,3 s obliczeń, czyli symulacja płynie w ~75% czasu rzeczywistego.
+Koszt nowej wersji rośnie liniowo z liczbą komórek (0,32–0,35 µs na komórkę, w starej 2,6 µs),
+bo średnia liczba iteracji solvera rośnie z rozdzielczością tylko nieznacznie (2,15–2,75 od $128 \times 72$ do $512 \times 288$).
+Przy siatce ze sceny jedna sekunda symulacji kosztuje 1,3 s obliczeń, czyli symulacja płynie w ~78% czasu rzeczywistego.
 Siatka $192 \times 108$ mieści się w czasie rzeczywistym.
+
+### Burst: $4{,}4\times$ szybciej, symulacja nadąża za czasem rzeczywistym
+
+![Burst](charts/10_burst.png)
+
+Pętle po komórkach kompiluje Burst: adwekcję, dyfuzję, wygładzanie, restrykcję i przedłużenie multigridu, operacje wektorowe PCG, dywergencję i korektę prędkości.
+Wołane są wprost z wątku symulacji (direct call), nadal na jednym wątku. Sterowanie (V-cykl, pętla PCG, warunki brzegowe, eksport) zostaje w kodzie zarządzanym.
+Algorytm i stałe bez zmian.
+
+| ms na podkrok, siatka $332 \times 146$ | Mono | Burst | zysk |
+|---|:---:|:---:|:---:|
+| edytor, `Tools/FluidSim2D Benchmark` (`Step`, $t^* = 40\ldots100$) | 17,2 | 3,87 | $4{,}4\times$ |
+| edytor, Play Mode na scenie | – | 4,2 | |
+| build Windows, lokalny (Mono + Burst AOT) | – | 4,06 | |
+
+| etap (profil z menu) | Mono | Burst | zysk |
+|---|:---:|:---:|:---:|
+| adwekcja | 10,32 | 1,61 | $6{,}4\times$ |
+| solver ciśnienia | 6,02 | 2,02 | $3{,}0\times$ |
+| dyfuzja | 0,55 | 0,11 | $5{,}2\times$ |
+| dywergencja i korekta prędkości | 0,27 | 0,05 | $5{,}2\times$ |
+| warunki brzegowe i eksport (bez Burst) | 0,07 | 0,06 | |
+
+Jedna sekunda symulacji (80 podkroków przy $U = 5\ \mathrm{m/s}$) kosztuje 0,31 s obliczeń zamiast 1,4 s.
+Solver zyskuje najmniej. Dalsze przyspieszenia (osobne tablice kolorów w wygładzaniu, wektoryzacja adwekcji, wątki) są poza zakresem tego etapu.
+
+Poprawność:
+- Na Mono kod po przeniesieniu daje wyniki identyczne bit w bit z wersją sprzed zmiany (pola, siły i zbieżność solvera z benchmarku).
+  To sprawdza indeksy i zakresy pętli, bo kod ze wskaźnikami nie ma kontroli zakresów.
+- Burst zaokrągla po każdym działaniu `float`, a Mono liczy wyrażenia `float` w `double` i zaokrągla przy zapisie. Dlatego wyniki różnią się na poziomie zaokrągleń.
+  W $t^* = 8$ RMS różnicy $C_p$ wynosi $3{,}0\cdot10^{-4}$, max $1{,}2\cdot10^{-3}$ (krok mapy kolorów: 0,0234).
+  $C_d$ (1,984) i RMS $C_l$ (1,163) są identyczne do czterech cyfr, $St$ różni się o 0,2% (0,2412 i 0,2416).
+- Mono w edytorze też różni się od `mono.exe` poza Unity od pierwszego kroku, na tym samym poziomie (RMS $1{,}1\cdot10^{-4}$, $St$ 0,2416). Przyczyny nie badaliśmy.
+
+> [!NOTE]
+> Pomiar w edytorze: menu `Tools/FluidSim2D Benchmark` z kodem w trybie Release, *Jobs > Burst > Enable Compilation* włączonym (albo wyłączonym dla Mono) i *Safety Checks* wyłączonymi.
+> Menu zapisuje przebieg `results/runs/unity_burst.*` albo `unity_mono.*` w formacie benchmarku oraz wiersze `burst` / `mono-edytor` w `results/profile.csv`.
+> `run.sh` czyści `results/`, więc po nim menu trzeba uruchomić ponownie.
+> Profil z menu i profil benchmarku używają tej samej tolerancji ciśnienia co `FluidSim2D.Project` (średnio 2,46 i 2,43 iteracji na podkrok).
 
 ### Ciśnienie: stary solver nie zbiegał
 
@@ -56,8 +95,8 @@ Wykres pokazuje błąd $C_p$ jednego podkroku względem rozwiązania dokładnego
   więc kryterium go nie widzi i błąd przenosi się z kroku na krok. To przy okazji tłumaczy obserwację z komentarza starej wersji,
   że start od poprzedniego phi „rozbiega się”.
 - **MGPCG** (wybrany): PCG z V-cyklem multigridu jako preconditionerem (McAdams, Sifakis, Teran 2010).
-  Multigrid usuwa gładkie składowe na rzadszych siatkach. Od zera w 6 iteracjach (15 ms) osiąga błąd max 0,0015,
-  a od poprzedniego ciśnienia jedna iteracja (4,3 ms) daje 0,0099.
+  Multigrid usuwa gładkie składowe na rzadszych siatkach. Od zera w 6 iteracjach (13 ms) osiąga błąd max 0,0015,
+  a od poprzedniego ciśnienia jedna iteracja (3,6 ms) daje 0,0099.
   Wynik preconditionera $z = M^{-1} r$ przybliża sam błąd ciśnienia, więc kryterium stopu jest wyrażone w jednostkach $C_p$,
   a nie dywergencji. Wszystkie poziomy multigridu przebudowuje `SetObstacle`.
 
@@ -67,8 +106,8 @@ Wykres pokazuje błąd $C_p$ jednego podkroku względem rozwiązania dokładnego
 
 Podczas przebiegu co 5 kroków ten sam układ jest rozwiązywany do końca, a prawdziwy błąd porównywany z wynikiem symulacji.
 Przebieg nie jest przy tym zaburzany. 0,01 to najluźniejsza zmierzona tolerancja, przy której błąd ani razu nie przekroczył kroku mapy kolorów
-(max 0,0095, czyli 0,4 kroku; 95% kroków poniżej 0,0084). Dywergencja po projekcji wynosi wtedy max $1{,}2\cdot10^{-3}\ U/\Delta x$. Średnio ~2 iteracje na podkrok.
-Przy 0,03 najgorszy krok ma błąd 0,025, czyli ponad krok, więc zmiana bywa widoczna, a oszczędność to tylko ~0,4 ms. Przy 0,001 koszt rośnie o ~20%.
+(max 0,0095, czyli 0,4 kroku; 95% kroków poniżej 0,0084). Dywergencja po projekcji wynosi wtedy max $1{,}2\cdot10^{-3}\ U/\Delta x$. Średnio ~2,5 iteracji na podkrok.
+Przy 0,03 najgorszy krok ma błąd 0,025, czyli ponad krok, więc zmiana bywa widoczna, a oszczędność to tylko ~1,1 ms (7%). Przy 0,001 koszt rośnie o ~18%.
 > [!TIP]
 > Tolerancja jest dobrana do szerokości zakresu $C_p$, dlatego zakres jest stałą, a nie polem w inspektorze.
 > Węższy zakres wymagałby proporcjonalnie mniejszej tolerancji.
@@ -77,7 +116,7 @@ Pozostałe stałe solvera również wynikają z pomiaru:
 
 | Stała | Wartość | Pomiar |
 |---|:---:|---|
-| przejścia wygładzania w V-cyklu | 2 | 1: 5,08 ms, 2: 5,35 ms, 3: 6,55 ms na podkrok. 1 i 2 różnią się w granicach szumu, a tolerancja była weryfikowana dla 2 |
+| przejścia wygładzania w V-cyklu | 2 | czas solvera na podkrok (średnia z dwóch pomiarów) 1: 5,95 ms, 2: 6,45 ms, 3: 6,81 ms. 1 jest o ~0,5 ms (3% podkroku) szybsze, ale tolerancja była weryfikowana tylko dla 2 |
 | limit iteracji | 50 | najwięcej zmierzone 9 (start od zera); limit chroni tylko przed zawieszeniem przy awarii |
 
 ### Powietrze: stałe zamiast suwaków, bez temperatury
@@ -93,7 +132,7 @@ Pozostałe stałe solvera również wynikają z pomiaru:
 - **Temperatura** zmienia ν o ±20% w zakresie 0…50 °C, a gęstość i tak się skraca. Suwak temperatury nie zmieniłby więc niczego na ekranie.
   Dawna domyślna lepkość $5\cdot10^{-4}$ dawała już mierzalną różnicę (0,006 RMS, 0,019 max).
 
-Lepkość powietrza zostaje w modelu: kosztuje 0,4 ms na podkrok (2%), a model pozostaje fizycznie kompletny,
+Lepkość powietrza zostaje w modelu: kosztuje 0,4 ms na podkrok (2,5%), a model pozostaje fizycznie kompletny,
 gdyby kiedyś zmieniła się skala tunelu albo rozdzielczość.
 
 ### Krok czasowy: $\mathrm{CFL} = 1$ względem prędkości napływu
@@ -173,7 +212,9 @@ Pasy wirowości przy górnej i dolnej ścianie w starej wersji to warstwa przyś
 > [!WARNING]
 > Wyniki dotyczą jednej geometrii i jednej platformy. Poniższe punkty określają zakres, w którym są ważne.
 
-- Czas mierzony w `mono.exe` z Unity poza edytorem. W edytorze i w buildzie Windows (Mono) powinien być zbliżony. Build Linux (IL2CPP) nie był mierzony.
+- Czas wersji bez Burst mierzony w `mono.exe` z Unity poza edytorem. W edytorze (kod Release) jest zbliżony: 17,2 ms na podkrok.
+- Burst zmierzony w edytorze i w buildzie Windows zbudowanym lokalnie na Windows. Build Windows z CI (kompilacja krzyżowa na Linuksie) i build Linux (IL2CPP) nie były sprawdzane.
+  Build bez kodu Burst (brak `lib_burst_generated.*` w `*_Data/Plugins/x86_64/`) działa na wersji zarządzanej, z czasem jak w kolumnie Mono.
 - Jedna geometria (walec, 25% wysokości tunelu) i płytka. Większy obiekt ma dłuższy ślad i może potrzebować dłuższego wylotu.
 - Zakresy widoku zmierzone dla walca i płytki o blokadzie 25%. Obiekt zajmujący większą część tunelu może przekroczyć $C_p = -5$; poniżej kolor jest nasycony.
 - Ciśnienie w multigridzie ma sprawdzoną zbieżność dla tej geometrii i siatek $128 \times 72 \ldots 512 \times 288$. Obiekty z zamkniętymi pustymi wnętrzami (płyn otoczony ciałem stałym) nie były testowane.

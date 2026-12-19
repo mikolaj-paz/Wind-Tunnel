@@ -1,5 +1,8 @@
+using Unity.Burst;
+
 // Multigrid jako preconditioner PCG (MGPCG): McAdams, Sifakis, Teran 2010.
-internal sealed class Multigrid
+[BurstCompile]
+internal sealed unsafe class Multigrid
 {
     private const int SmoothingSweeps = 2;
     private const int CoarsestSize = 4;     // poziom rzadszy powstaje, dopóki oba wymiary wnętrza mają >= tyle komórek
@@ -115,48 +118,55 @@ internal sealed class Multigrid
     {
         Level level = levels[l];
         System.Array.Clear(x, 0, x.Length);
+        int w = level.Width, rows = level.Rows;
 
-        if (l == levels.Length - 1)
+        fixed (float* px = x, pb = b, diag = level.Diag, inverse = level.InverseDiag, cx = level.CouplingX, cy = level.CouplingY)
         {
-            for (int k = 0; k < CoarsestSweeps; k++) Smooth(level, x, b, 0);
-            for (int k = 0; k < CoarsestSweeps; k++) Smooth(level, x, b, 1);
-            return;
+            if (l == levels.Length - 1)
+            {
+                Smooth(px, pb, inverse, cx, cy, w, rows, 0, CoarsestSweeps);
+                Smooth(px, pb, inverse, cx, cy, w, rows, 1, CoarsestSweeps);
+                return;
+            }
+
+            Smooth(px, pb, inverse, cx, cy, w, rows, 0, SmoothingSweeps);
+
+            Level coarse = levels[l + 1];
+            fixed (float* coarseX = coarse.X, coarseB = coarse.B)
+            {
+                RestrictResidual(px, pb, diag, cx, cy, w, rows, coarseB, coarse.Width, coarse.Rows);
+                VCycle(l + 1, coarse.X, coarse.B);
+                Prolongate(px, inverse, w, rows, coarseX, coarse.Width);
+            }
+
+            Smooth(px, pb, inverse, cx, cy, w, rows, 1, SmoothingSweeps);
         }
-
-        for (int k = 0; k < SmoothingSweeps; k++)
-            Smooth(level, x, b, 0);
-
-        Level coarse = levels[l + 1];
-        RestrictResidual(level, x, b, coarse);
-        VCycle(l + 1, coarse.X, coarse.B);
-        Prolongate(level, x, coarse);
-
-        for (int k = 0; k < SmoothingSweeps; k++)
-            Smooth(level, x, b, 1);
     }
 
-    private static void Prolongate(Level level, float[] x, Level coarse)
+    [BurstCompile(CompileSynchronously = true)]
+    private static void Prolongate(float* x, float* inverseDiag, int w, int rows, float* coarseX, int coarseWidth)
     {
-        int w = level.Width;
-        for (int row = 1; row < level.Rows - 1; row++)
+        for (int row = 1; row < rows - 1; row++)
         {
-            int parentRow = (((row - 1) >> 1) + 1) * coarse.Width;
+            int parentRow = (((row - 1) >> 1) + 1) * coarseWidth;
             int rowStart = row * w;
             for (int x0 = 0; x0 < w; x0++)
-                if (level.InverseDiag[rowStart + x0] > 0f)
-                    x[rowStart + x0] += coarse.X[parentRow + (x0 >> 1)];
+                if (inverseDiag[rowStart + x0] > 0f)
+                    x[rowStart + x0] += coarseX[parentRow + (x0 >> 1)];
         }
     }
 
-    private static void RestrictResidual(Level level, float[] x, float[] b, Level coarse)
+    [BurstCompile(CompileSynchronously = true)]
+    private static void RestrictResidual(
+        float* x, float* b, float* diagonal, float* cx, float* cy, int w, int rows,
+        float* coarseB, int coarseWidth, int coarseRows)
     {
-        float[] diagonal = level.Diag, cx = level.CouplingX, cy = level.CouplingY, coarseB = coarse.B;
-        int w = level.Width;
-        System.Array.Clear(coarseB, 0, coarseB.Length);
+        for (int i = 0; i < coarseWidth * coarseRows; i++)
+            coarseB[i] = 0f;
 
-        for (int row = 1; row < level.Rows - 1; row++)
+        for (int row = 1; row < rows - 1; row++)
         {
-            int parentRow = (((row - 1) >> 1) + 1) * coarse.Width;
+            int parentRow = (((row - 1) >> 1) + 1) * coarseWidth;
             int rowStart = row * w;
             for (int x0 = 0; x0 < w; x0++)
             {
@@ -169,21 +179,20 @@ internal sealed class Multigrid
         }
     }
 
-    // Gauss-Seidel czerwono-czarny; firstColor wybiera kolor pierwszego przejścia.
-    private static void Smooth(Level level, float[] x, float[] b, int firstColor)
+    // Gauss-Seidel czerwono-czarny; firstColor wybiera kolor pierwszego przejścia w każdym z sweeps przejść.
+    [BurstCompile(CompileSynchronously = true)]
+    private static void Smooth(float* x, float* b, float* inverse, float* cx, float* cy, int w, int rows, int firstColor, int sweeps)
     {
-        float[] inverse = level.InverseDiag, cx = level.CouplingX, cy = level.CouplingY;
-        int w = level.Width;
-
-        for (int pass = 0; pass < 2; pass++)
-        {
-            int color = firstColor ^ pass;
-            for (int row = 1; row < level.Rows - 1; row++)
+        for (int k = 0; k < sweeps; k++)
+            for (int pass = 0; pass < 2; pass++)
             {
-                int rowEnd = (row + 1) * w;
-                for (int i = row * w + ((row + color) & 1); i < rowEnd; i += 2)
-                    x[i] = (b[i] - (cx[i] * x[i + 1] + cx[i - 1] * x[i - 1] + cy[i] * x[i + w] + cy[i - w] * x[i - w])) * inverse[i];
+                int color = firstColor ^ pass;
+                for (int row = 1; row < rows - 1; row++)
+                {
+                    int rowEnd = (row + 1) * w;
+                    for (int i = row * w + ((row + color) & 1); i < rowEnd; i += 2)
+                        x[i] = (b[i] - (cx[i] * x[i + 1] + cx[i - 1] * x[i - 1] + cy[i] * x[i + w] + cy[i - w] * x[i - w])) * inverse[i];
+                }
             }
-        }
     }
 }

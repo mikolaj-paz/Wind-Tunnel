@@ -1,5 +1,7 @@
+using Unity.Burst;
 using UnityEngine;
 
+[BurstCompile]
 public class FluidSim2D
 {
     // Powietrze w 20 °C i 101 325 Pa: rho = p / (R T), lepkość dynamiczna ze wzoru Sutherlanda, nu = mi / rho.
@@ -180,11 +182,19 @@ public class FluidSim2D
     }
 
     // Etapy kroku: internal, żeby benchmark mógł mierzyć je osobno.
-    internal void AdvectVelocity(float dt) =>
-        VelocityTransport.Advect(u, v, uPrevious, vPrevious, uBlocked, vBlocked, obstacle, Width, Height, CellSize, dt);
+    internal unsafe void AdvectVelocity(float dt)
+    {
+        fixed (float* pu = u, pv = v, pup = uPrevious, pvp = vPrevious)
+        fixed (bool* ub = uBlocked, vb = vBlocked, ob = obstacle)
+            VelocityTransport.Advect(pu, pv, pup, pvp, ub, vb, ob, Width, Height, CellSize, dt);
+    }
 
-    internal void DiffuseVelocity(float a) =>
-        VelocityTransport.Diffuse(u, v, uPrevious, vPrevious, uBlocked, vBlocked, Width, Height, a);
+    internal unsafe void DiffuseVelocity(float a)
+    {
+        fixed (float* pu = u, pv = v, pup = uPrevious, pvp = vPrevious)
+        fixed (bool* ub = uBlocked, vb = vBlocked)
+            VelocityTransport.Diffuse(pu, pv, pup, pvp, ub, vb, Width, Height, a);
+    }
 
     // ============================================================
     // WARUNKI BRZEGOWE
@@ -287,14 +297,20 @@ public class FluidSim2D
     }
 
     // rhs = -dywergencja * dx^2 / dt. Komórki spoza płynu mają 0.
-    internal void BuildDivergenceRhs(float dt)
+    internal unsafe void BuildDivergenceRhs(float dt)
     {
-        float[] rhs = Solver.Rhs;
-        int w = Width;
-        int su = w + 1;
-        float scale = -CellSize / dt;
+        fixed (float* rhs = Solver.Rhs, pu = u, pv = v)
+        fixed (bool* f = fluid)
+            BuildDivergenceRhs(rhs, pu, pv, f, Width, Height, CellSize, dt);
+    }
 
-        for (int y = 1; y < Height - 1; y++)
+    [BurstCompile(CompileSynchronously = true)]
+    private static unsafe void BuildDivergenceRhs(float* rhs, float* u, float* v, bool* fluid, int w, int height, float cellSize, float dt)
+    {
+        int su = w + 1;
+        float scale = -cellSize / dt;
+
+        for (int y = 1; y < height - 1; y++)
             for (int x = 0; x < w; x++)
             {
                 int i = x + y * w;
@@ -303,14 +319,21 @@ public class FluidSim2D
             }
     }
 
-    internal void SubtractPressureGradient(float dt)
+    internal unsafe void SubtractPressureGradient(float dt)
     {
-        float[] phi = Solver.Phi;
-        int w = Width;
-        int su = w + 1;
-        float scale = dt / CellSize;
+        fixed (float* pu = u, pv = v, phi = Solver.Phi)
+        fixed (bool* ub = uBlocked, vb = vBlocked)
+            SubtractPressureGradient(pu, pv, phi, ub, vb, Width, Height, CellSize, dt);
+    }
 
-        for (int y = 1; y < Height - 1; y++)
+    [BurstCompile(CompileSynchronously = true)]
+    private static unsafe void SubtractPressureGradient(
+        float* u, float* v, float* phi, bool* uBlocked, bool* vBlocked, int w, int height, float cellSize, float dt)
+    {
+        int su = w + 1;
+        float scale = dt / cellSize;
+
+        for (int y = 1; y < height - 1; y++)
         {
             for (int x = 1; x < w; x++)
             {
@@ -327,7 +350,7 @@ public class FluidSim2D
                 u[outlet] += scale * phi[w - 1 + y * w];
         }
 
-        for (int y = 1; y < Height; y++)
+        for (int y = 1; y < height; y++)
             for (int x = 0; x < w; x++)
             {
                 int i = x + y * w;

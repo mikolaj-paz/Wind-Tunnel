@@ -1,19 +1,23 @@
+using Unity.Burst;
+
 // Adwekcja i dyfuzja prędkości na siatce MAC (indeksy jak w FluidSim2D).
 // uPrevious, vPrevious to bufory robocze: na wejściu dowolne, na wyjściu pole sprzed operacji.
-internal static class VelocityTransport
+[BurstCompile]
+internal static unsafe class VelocityTransport
 {
     // ============================================================
     // ADWEKCJA SEMI-LAGRANGIAN
     // ============================================================
 
     // Ściany x = 0 i x = width ustawia ApplyBoundary, ściany zablokowane trzymają 0.
+    [BurstCompile(CompileSynchronously = true)]
     public static void Advect(
-        float[] u, float[] v, float[] uPrevious, float[] vPrevious,
-        bool[] uBlocked, bool[] vBlocked, bool[] obstacle,
+        float* u, float* v, float* uPrevious, float* vPrevious,
+        bool* uBlocked, bool* vBlocked, bool* obstacle,
         int width, int height, float cellSize, float dt)
     {
-        System.Array.Copy(u, uPrevious, u.Length);
-        System.Array.Copy(v, vPrevious, v.Length);
+        Copy(u, uPrevious, (width + 1) * height);
+        Copy(v, vPrevious, width * (height + 1));
 
         int w = width;
         int h = height;
@@ -58,7 +62,7 @@ internal static class VelocityTransport
 
     // Metoda midpoint: prędkość ze środka drogi poprawia dokładność śledzenia trajektorii.
     private static void TraceBackward(
-        float[] uPrevious, float[] vPrevious, int width, int height,
+        float* uPrevious, float* vPrevious, int width, int height,
         ref float gx, ref float gy, float vx, float vy, float cellsPerSpeed)
     {
         float midX = gx - 0.5f * cellsPerSpeed * vx;
@@ -72,7 +76,7 @@ internal static class VelocityTransport
     }
 
     // gx, gy już przycięte do [0, width] x [0, height], więc rzutowanie = floor.
-    private static bool IsPointSolid(bool[] obstacle, int width, int height, float gx, float gy)
+    private static bool IsPointSolid(bool* obstacle, int width, int height, float gx, float gy)
     {
         int x = (int)gx;
         int y = (int)gy;
@@ -82,14 +86,14 @@ internal static class VelocityTransport
     }
 
     // Tylko rzędy płynu (bez ścian, gdzie u = 0): ściana tunelu nie hamuje przepływu (free-slip).
-    private static float SampleU(float[] field, int width, int height, float gx, float gy) =>
+    private static float SampleU(float* field, int width, int height, float gx, float gy) =>
         Bilinear(field, width + 1, gx, gy - 0.5f, width, 1f, height - 2);
 
-    private static float SampleV(float[] field, int width, int height, float gx, float gy) =>
+    private static float SampleV(float* field, int width, int height, float gx, float gy) =>
         Bilinear(field, width, gx - 0.5f, gy, width - 1, 0f, height);
 
     // Interpolacja w węzłach x = 0..xMax, y = yMin..yMax (pozostałe przycinane do brzegu).
-    private static float Bilinear(float[] field, int stride, float x, float y, int xMax, float yMin, int yMax)
+    private static float Bilinear(float* field, int stride, float x, float y, int xMax, float yMin, int yMax)
     {
         x = x < 0f ? 0f : x > xMax ? xMax : x;
         y = y < yMin ? yMin : y > yMax ? yMax : y;
@@ -108,6 +112,12 @@ internal static class VelocityTransport
         return a + (b - a) * ty;
     }
 
+    private static void Copy(float* from, float* to, int count)
+    {
+        for (int i = 0; i < count; i++)
+            to[i] = from[i];
+    }
+
     // ============================================================
     // DYFUZJA LEPKOŚCIOWA
     // ============================================================
@@ -115,13 +125,14 @@ internal static class VelocityTransport
     // Jedna iteracja Jacobiego układu niejawnego (1 + 4a) u - a * suma(sąsiedzi) = u_poprzednie.
     // Przy lepkości powietrza a ~ 1e-4, więc różnica do rozwiązania dokładnego jest rzędu a^2.
     // Sąsiad na ścianie zablokowanej = 0 (niezmiennik), na wylocie v - zerowy gradient.
+    [BurstCompile(CompileSynchronously = true)]
     public static void Diffuse(
-        float[] u, float[] v, float[] uPrevious, float[] vPrevious,
-        bool[] uBlocked, bool[] vBlocked,
+        float* u, float* v, float* uPrevious, float* vPrevious,
+        bool* uBlocked, bool* vBlocked,
         int width, int height, float a)
     {
-        System.Array.Copy(u, uPrevious, u.Length);
-        System.Array.Copy(v, vPrevious, v.Length);
+        Copy(u, uPrevious, (width + 1) * height);
+        Copy(v, vPrevious, width * (height + 1));
 
         int w = width;
         int h = height;

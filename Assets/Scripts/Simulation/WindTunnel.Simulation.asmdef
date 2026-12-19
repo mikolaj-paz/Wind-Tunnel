@@ -1,0 +1,7 @@
+{
+    "name": "WindTunnel.Simulation",
+    "references": [
+        "Unity.Burst"
+    ],
+    "allowUnsafeCode": true
+}

@@ -1,5 +1,8 @@
+using Unity.Burst;
+
 // Układ A phi = rhs, A = -laplasjan * dx^2 (Neumann na ścianach i przeszkodach, phi = 0 za wylotem).
-internal sealed class PressureSolver
+[BurstCompile]
+internal sealed unsafe class PressureSolver
 {
     private readonly int width;
     private readonly int height;
@@ -74,51 +77,72 @@ internal sealed class PressureSolver
     // Zwraca liczbę iteracji.
     public int Solve(float tolerance, int maxIterations)
     {
-        float[] phi = Phi, rhs = Rhs, aux = Aux;
         int start = width;
         int end = (height - 1) * width;
 
-        MultiplyA(Diag, CouplingX, CouplingY, width, height, phi, aux);
-        for (int i = start; i < end; i++)
-            residual[i] = rhs[i] - aux[i];
-
-        multigrid.Apply(residual, aux);
-        if (MaxAbs(aux, width, height) <= tolerance)
-            return 0;
-
-        System.Array.Copy(aux, search, aux.Length);
-        double sigma = Dot(aux, residual, width, height);
-
-        for (int iteration = 1; iteration <= maxIterations; iteration++)
+        fixed (float* phi = Phi, rhs = Rhs, aux = Aux, r = residual, s = search, diag = Diag, cx = CouplingX, cy = CouplingY)
         {
-            MultiplyA(Diag, CouplingX, CouplingY, width, height, search, aux);
-            double curvature = Dot(aux, search, width, height);
-            if (!(curvature > 0.0))
-                return iteration - 1; // reszta zerowa w precyzji float
+            MultiplyA(diag, cx, cy, width, height, phi, aux);
+            Subtract(rhs, aux, r, start, end);
 
-            float alpha = (float)(sigma / curvature);
-            for (int i = start; i < end; i++)
-            {
-                phi[i] += alpha * search[i];
-                residual[i] -= alpha * aux[i];
-            }
-
-            multigrid.Apply(residual, aux);
+            multigrid.Apply(residual, Aux);
             if (MaxAbs(aux, width, height) <= tolerance)
-                return iteration;
+                return 0;
 
-            double sigmaNew = Dot(aux, residual, width, height);
-            float beta = (float)(sigmaNew / sigma);
-            sigma = sigmaNew;
+            System.Array.Copy(Aux, search, Aux.Length);
+            double sigma = Dot(aux, r, width, height);
 
-            for (int i = start; i < end; i++)
-                search[i] = aux[i] + beta * search[i];
+            for (int iteration = 1; iteration <= maxIterations; iteration++)
+            {
+                MultiplyA(diag, cx, cy, width, height, s, aux);
+                double curvature = Dot(aux, s, width, height);
+                if (!(curvature > 0.0))
+                    return iteration - 1; // reszta zerowa w precyzji float
+
+                float alpha = (float)(sigma / curvature);
+                UpdateSolution(phi, r, s, aux, alpha, start, end);
+
+                multigrid.Apply(residual, Aux);
+                if (MaxAbs(aux, width, height) <= tolerance)
+                    return iteration;
+
+                double sigmaNew = Dot(aux, r, width, height);
+                float beta = (float)(sigmaNew / sigma);
+                sigma = sigmaNew;
+
+                UpdateSearch(s, aux, beta, start, end);
+            }
         }
 
         return maxIterations;
     }
 
-    private static void MultiplyA(float[] diag, float[] couplingX, float[] couplingY, int width, int height, float[] s, float[] result)
+    [BurstCompile(CompileSynchronously = true)]
+    private static void Subtract(float* a, float* b, float* result, int start, int end)
+    {
+        for (int i = start; i < end; i++)
+            result[i] = a[i] - b[i];
+    }
+
+    [BurstCompile(CompileSynchronously = true)]
+    private static void UpdateSolution(float* phi, float* r, float* s, float* As, float alpha, int start, int end)
+    {
+        for (int i = start; i < end; i++)
+        {
+            phi[i] += alpha * s[i];
+            r[i] -= alpha * As[i];
+        }
+    }
+
+    [BurstCompile(CompileSynchronously = true)]
+    private static void UpdateSearch(float* s, float* z, float beta, int start, int end)
+    {
+        for (int i = start; i < end; i++)
+            s[i] = z[i] + beta * s[i];
+    }
+
+    [BurstCompile(CompileSynchronously = true)]
+    private static void MultiplyA(float* diag, float* couplingX, float* couplingY, int width, int height, float* s, float* result)
     {
         int w = width;
         int end = (height - 1) * w;
@@ -132,7 +156,8 @@ internal sealed class PressureSolver
                 couplingY[i - w] * s[i - w];
     }
 
-    private static float MaxAbs(float[] a, int width, int height)
+    [BurstCompile(CompileSynchronously = true)]
+    private static float MaxAbs(float* a, int width, int height)
     {
         float max = 0f;
         int end = (height - 1) * width;
@@ -145,7 +170,8 @@ internal sealed class PressureSolver
         return max;
     }
 
-    private static double Dot(float[] a, float[] b, int width, int height)
+    [BurstCompile(CompileSynchronously = true)]
+    private static double Dot(float* a, float* b, int width, int height)
     {
         double sum = 0.0;
         int end = (height - 1) * width;
